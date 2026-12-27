@@ -13,7 +13,7 @@ Usage:
 Exit code 0 = every resource passed; 1 = at least one failed; 2 = usage/manifest error.
 Standard library only.
 """
-import argparse, base64, json, re, sys, time, urllib.request, urllib.error
+import argparse, base64, json, re, sys, time, urllib.parse, urllib.request, urllib.error
 
 UA = "x402-conformance-check/0.1 (+https://github.com/pnelycrI/x402-conformance-check)"
 TEMPLATE = re.compile(r"/:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\}")
@@ -248,6 +248,119 @@ def manifest_urls(murl):
     return out
 
 
+def send(method, url, body=None, timeout=15, limit=65536):
+    """One request with an optional JSON body (used by --openapi to replay documented examples)."""
+    data = json.dumps(body).encode() if body is not None else (b"" if method != "GET" else None)
+    hdr = {"User-Agent": UA, "Accept": "application/json"}
+    if body is not None:
+        hdr["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, method=method, data=data, headers=hdr)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, dict(r.headers), r.read(limit)
+    except urllib.error.HTTPError as e:
+        return e.code, dict(e.headers), e.read(limit)
+    except Exception as e:
+        return None, {}, str(e).encode()
+
+
+def _deref(spec, o, depth=0):
+    while isinstance(o, dict) and "$ref" in o and depth < 8:
+        ref = o["$ref"]
+        if not ref.startswith("#/"):
+            return {}
+        cur = spec
+        for part in ref[2:].split("/"):
+            cur = cur.get(part.replace("~1", "/").replace("~0", "~"), {}) if isinstance(cur, dict) else {}
+        o, depth = cur, depth + 1
+    return o if isinstance(o, dict) else {}
+
+
+def _example(spec, sch, depth=0):
+    """A value the seller documented for this schema, or a type-shaped placeholder."""
+    sch = _deref(spec, sch or {})
+    for k in ("example", "default", "const"):
+        if k in sch:
+            return sch[k]
+    if isinstance(sch.get("examples"), list) and sch["examples"]:
+        return sch["examples"][0]
+    if isinstance(sch.get("enum"), list) and sch["enum"]:
+        return sch["enum"][0]
+    for k in ("oneOf", "anyOf", "allOf"):
+        if isinstance(sch.get(k), list) and sch[k]:
+            return _example(spec, sch[k][0], depth + 1)
+    t = sch.get("type")
+    t = t[0] if isinstance(t, list) else t
+    if t == "object" or "properties" in sch:
+        if depth > 4:
+            return {}
+        req = sch.get("required") or []
+        props = sch.get("properties") or {}
+        return {k: _example(spec, props[k], depth + 1) for k in req if k in props}
+    if t == "array":
+        return [_example(spec, sch.get("items") or {}, depth + 1)][: max(1, sch.get("minItems", 1))]
+    if t in ("integer", "number"):
+        return sch.get("minimum", 1)
+    if t == "boolean":
+        return True
+    fmt = sch.get("format", "")
+    return {"uri": "https://example.com/", "email": "test@example.com", "date": "2026-01-01"}.get(fmt, "example")
+
+
+def openapi_ops(spec_url):
+    """Paid operations from an OpenAPI document, each filled with the seller's own documented example input."""
+    st, hd, bd = request("GET", spec_url, timeout=30, limit=30_000_000)
+    if st != 200:
+        raise SystemExit(f"openapi {spec_url} -> HTTP {st}")
+    spec = json.loads(bd)
+    base = ((spec.get("servers") or [{}])[0].get("url") or re.match(r"https?://[^/]+", spec_url).group(0)).rstrip("/")
+    if not base.startswith("http"):
+        base = re.match(r"https?://[^/]+", spec_url).group(0) + base
+    ops = []
+    for path, item in (spec.get("paths") or {}).items():
+        common = item.get("parameters") or []
+        for m, op in item.items():
+            if m.upper() not in ("GET", "POST", "PUT", "PATCH", "DELETE") or not isinstance(op, dict):
+                continue
+            paid = "x-payment-info" in op or "402" in (op.get("responses") or {})
+            ops.append((paid, m.upper(), path, op, common))
+    if any(o[0] for o in ops):
+        ops = [o for o in ops if o[0]]  # only paid operations when the spec marks them
+    out = []
+    for _, m, path, op, common in ops:
+        url, q = path, {}
+        for prm in [_deref(spec, x) for x in common + (op.get("parameters") or [])]:
+            v = prm.get("example", _example(spec, prm.get("schema")))
+            if prm.get("in") == "path":
+                url = url.replace("{" + prm["name"] + "}", urllib.parse.quote(str(v), safe=""))
+            elif prm.get("in") == "query" and prm.get("required"):
+                q[prm["name"]] = v
+        body = None
+        rb = _deref(spec, op.get("requestBody") or {})
+        js = (rb.get("content") or {}).get("application/json")
+        if js is not None:
+            body = js.get("example")
+            if body is None and isinstance(js.get("examples"), dict) and js["examples"]:
+                body = _deref(spec, next(iter(js["examples"].values()))).get("value")
+            if body is None:
+                body = _example(spec, js.get("schema"))
+        full = base + url + ("?" + urllib.parse.urlencode(q, doseq=True) if q else "")
+        out.append({"method": m, "path": path, "bare": base + re.sub(r"\{[^}]+\}", "x", path), "url": full, "body": body})
+    return out
+
+
+def check_openapi(spec_url):
+    rows = []
+    for o in openapi_ops(spec_url):
+        if DELAY:
+            time.sleep(DELAY)
+        bst = send(o["method"], o["bare"])[0]
+        st, hd, bd = send(o["method"], o["url"], o["body"])
+        ok, ver, acc, prob = parse_challenge(st, hd, bd)
+        rows.append({**o, "bare_status": bst, "status": st, "ok": ok, "problem": None if ok else (prob or f"HTTP {st}"),
+                     "detail": None if ok else bd[:160].decode("utf-8", "replace")})
+    return rows
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--manifest", action="append", default=[], help="manifest URL, or a local JSON file to test a draft before deploying")
@@ -255,9 +368,23 @@ def main():
     ap.add_argument("--json")
     ap.add_argument("--delay", type=float, default=0.0, help="seconds between requests (be polite to rate-limited hosts)")
     ap.add_argument("--cdp", choices=["fail", "all"], help="also ask Coinbase's public x402 validator (Bazaar preflight) about failing (or all) resources")
+    ap.add_argument("--openapi", help="OpenAPI URL: replay each paid operation with the seller's own documented example input, next to a bare probe")
     a = ap.parse_args()
     global DELAY
     DELAY = a.delay
+    if a.openapi:
+        rows = check_openapi(a.openapi)
+        for r in rows:
+            mark = "PASS" if r["ok"] else "FAIL"
+            tail = "" if r["ok"] else f"  -> {r['problem']}: {(r['detail'] or '')[:90]}"
+            print(f"{mark}  {r['method']:4} {r['url']}  (bare: {r['bare_status']}, with example: {r['status']}){tail}")
+        ok = sum(1 for r in rows if r["ok"])
+        bare_bad = sum(1 for r in rows if r["ok"] and r["bare_status"] != 402)
+        print(f"\n{ok}/{len(rows)} paid operations return a valid 402 with their documented example input"
+              + (f"; {bare_bad} of those do NOT return a 402 to a bare unpaid probe (crawlers and validators see a failure)" if bare_bad else ""))
+        if a.json:
+            json.dump(rows, open(a.json, "w"), indent=1)
+        return 0 if ok == len(rows) else 1
     urls = list(a.url)
     for m in a.manifest:
         urls += manifest_urls(m)
