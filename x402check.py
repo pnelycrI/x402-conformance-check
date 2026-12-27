@@ -178,9 +178,18 @@ def manifest_urls(murl):
         path = murl[7:] if murl.startswith("file://") else murl
         with open(path, "rb") as fh:
             j = json.loads(fh.read())
-        base = (j.get("url") or j.get("baseUrl") or "").rstrip("/")
-        m = re.match(r"https?://[^/]+", base)
-        base = m.group(0) if m else ""
+        cands = [j.get("url"), j.get("baseUrl"), j.get("resource") if isinstance(j.get("resource"), str) else None]
+        for key in ("endpoints", "items", "resources", "data"):
+            for e in (j.get(key) or [])[:5] if isinstance(j.get(key), list) else []:
+                cands.append(e.get("resource") or e.get("url") if isinstance(e, dict) else e)
+        base = ""
+        for c in cands:
+            m = re.match(r"https?://[^/]+", c or "")
+            if m:
+                base = m.group(0)
+                break
+        if not base:
+            raise SystemExit("local manifest: no absolute URL found to infer the host; add a top-level \"url\"")
     else:
         st, hd, bd = request("GET", murl, timeout=30, limit=20_000_000)
         if st != 200:
