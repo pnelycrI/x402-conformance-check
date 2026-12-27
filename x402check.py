@@ -61,6 +61,8 @@ def parse_challenge(status, headers, body):
     version = obj.get("x402Version")
     accepts = obj.get("accepts") or []
     if not accepts:
+        if "siwx" in json.dumps(obj).lower() or "sign-in-with-x" in json.dumps(obj).lower():
+            return False, version, [], "SIWX auth challenge (identity-gated route, no price): mark it as auth-only in the manifest"
         return False, version, [], "402 challenge has no accepts[]"
     need = ("scheme", "network", "payTo", "asset")
     for a in accepts:
@@ -83,6 +85,9 @@ def check(url):
             res.update(ok=True, method=m, x402Version=ver,
                        networks=sorted({a.get("network") for a in acc}))
             return res
+    if any("SIWX auth challenge" in (t.get("problem") or "") for t in res["tries"]):
+        res.update(ok=True, auth="siwx")
+        return res
     if any(t["status"] == 200 for t in res["tries"]):
         res.update(ok=True, free=True, method="GET" if res["tries"][0]["status"] == 200 else "POST")
         return res
@@ -135,14 +140,15 @@ def main():
     results = [check(u) for u in urls]
     bad = [r for r in results if not r["ok"]]
     for r in results:
-        mark = ("FREE" if r.get("free") else "PASS") if r["ok"] else "FAIL"
-        detail = "answers 200 without payment (free route listed in manifest)" if r.get("free") else \
+        mark = ("AUTH" if r.get("auth") else "FREE" if r.get("free") else "PASS") if r["ok"] else "FAIL"
+        detail = "SIWX identity challenge (auth-only route, not a payment failure)" if r.get("auth") else \
+            "answers 200 without payment (free route listed in manifest)" if r.get("free") else \
             f"{r.get('method')} v{r.get('x402Version')} {','.join(r.get('networks', []))}" if r["ok"] else \
             " / ".join(f"{t['method']} {t['status']}" for t in r["tries"]) + (" -> " + "; ".join(r["hint"]) if r["hint"] else "")
         print(f"{mark}  {r['url']}  {detail}")
-    free = sum(1 for r in results if r.get("free"))
+    free = sum(1 for r in results if r.get("free") or r.get("auth"))
     print(f"\n{len(results) - len(bad) - free}/{len(results)} resources return a valid unpaid x402 challenge"
-          + (f", {free} free (200)" if free else "") + (f", {len(bad)} FAIL" if bad else ""))
+          + (f", {free} free/auth-only" if free else "") + (f", {len(bad)} FAIL" if bad else ""))
     if a.json:
         json.dump(results, open(a.json, "w"), indent=1)
     return 1 if bad else 0
