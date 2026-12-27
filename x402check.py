@@ -362,6 +362,34 @@ def check_openapi(spec_url):
                      "detail": None if ok else bd[:160].decode("utf-8", "replace")})
     return rows
 
+def emit_fix(rows, outdir):
+    """Write drop-in fix files from rows whose documented example gets a valid 402:
+    well-known-x402.json lists each such route with input a crawler can replay,
+    and bazaar-info-input.json holds the extensions.bazaar info.input block to add to each route's 402."""
+    import os
+    os.makedirs(outdir, exist_ok=True)
+    good = [r for r in rows if r["ok"]]
+    resources, inputs = [], []
+    for r in good:
+        u = urllib.parse.urlsplit(r["url"])
+        q = dict(urllib.parse.parse_qsl(u.query))
+        inp = {"type": "http", "method": r["method"]}
+        if q:
+            inp["queryParams"] = q
+        if r["body"] is not None:
+            inp["bodyType"] = "json"
+            inp["body"] = r["body"]
+        inputs.append({"method": r["method"], "path": r["path"], "bare_status": r["bare_status"],
+                       "extensions": {"bazaar": {"info": {"input": inp}}}})
+        if r["method"] in ("GET", "HEAD") or r["bare_status"] == 402:
+            resources.append(r["url"])
+    json.dump({"x402Version": 2, "resources": resources}, open(os.path.join(outdir, "well-known-x402.json"), "w"), indent=2)
+    json.dump(inputs, open(os.path.join(outdir, "bazaar-info-input.json"), "w"), indent=2)
+    post = sum(1 for r in good if r["method"] not in ("GET", "HEAD") and r["bare_status"] != 402)
+    print(f"\nwrote {outdir}/well-known-x402.json ({len(resources)} replayable resources) and "
+          f"{outdir}/bazaar-info-input.json ({len(inputs)} info.input blocks)"
+          + (f"; {post} body-taking routes also need the 402-first change (a manifest URL can't carry a body)" if post else ""))
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--manifest", action="append", default=[], help="manifest URL, or a local JSON file to test a draft before deploying")
@@ -370,6 +398,7 @@ def main():
     ap.add_argument("--delay", type=float, default=0.0, help="seconds between requests (be polite to rate-limited hosts)")
     ap.add_argument("--cdp", choices=["fail", "all"], help="also ask Coinbase's public x402 validator (Bazaar preflight) about failing (or all) resources")
     ap.add_argument("--openapi", help="OpenAPI URL: replay each paid operation with the seller's own documented example input, next to a bare probe")
+    ap.add_argument("--emit-fix", metavar="DIR", help="with --openapi: write a corrected well-known-x402.json and per-route bazaar info.input blocks to DIR")
     a = ap.parse_args()
     global DELAY
     DELAY = a.delay
@@ -385,6 +414,8 @@ def main():
               + (f"; {bare_bad} of those do NOT return a 402 to a bare unpaid probe (crawlers and validators see a failure)" if bare_bad else ""))
         if a.json:
             json.dump(rows, open(a.json, "w"), indent=1)
+        if a.emit_fix:
+            emit_fix(rows, a.emit_fix)
         return 0 if ok == len(rows) else 1
     urls = list(a.url)
     for m in a.manifest:
