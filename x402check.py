@@ -148,7 +148,9 @@ def lint_bazaar(obj, method):
             w.append("bazaar info.input.method missing (required for HTTP resources)")
     sch = b.get("schema") if isinstance(b.get("schema"), dict) else {}
     props = sch.get("properties") or {}
-    w += _schema_issues(inp, props.get("input"), "input")
+    # input.method vs the schema's method enum is not enforced when the validator probes with the declared
+    # method (SDK templates often ship a GET/HEAD/DELETE enum on POST routes), so skip that one path.
+    w += [i for i in _schema_issues(inp, props.get("input"), "input") if not i.startswith("input.method:")]
     out = info.get("output") if isinstance(info.get("output"), dict) else None
     if out is not None and isinstance(props.get("output"), dict):
         w += _schema_issues(out, props["output"], "output")
