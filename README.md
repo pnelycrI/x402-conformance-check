@@ -31,6 +31,14 @@ PASS  https://api.example.io/api/chain/allowance  GET v2 eip155:8453
 12/34 resources return a valid unpaid x402 challenge, 3 free (200), 19 FAIL
 ```
 
+### Test a draft manifest before deploying
+
+```bash
+python3 x402check.py --manifest ./x402-manifest.draft.json
+```
+
+A local path (or `file://`) is read from disk. The host is taken from the manifest's `url` field, and each listed route is still probed live.
+
 ### Cross-check with Coinbase's validator
 
 ```bash
