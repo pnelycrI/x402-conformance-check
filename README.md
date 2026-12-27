@@ -60,7 +60,7 @@ PASS  GET  https://api.example.com/v1/fx/rate?base_currency=EUR&quote_currency=U
 21/21 paid operations return a valid 402 with their documented example input; 21 of those do NOT return a 402 to a bare unpaid probe (crawlers and validators see a failure)
 ```
 
-If you see `bare: 400, with example: 402`, your paywall works but discovery can't see it. Either list the example URL in `/.well-known/x402`, or return the 402 first when the request has no payment header and no input, and keep the 400 for input that is present but invalid.
+If you see `bare: 400, with example: 402`, your paywall works but discovery can't see it. See [docs/fix-400-before-402.md](docs/fix-400-before-402.md) for drop-in fixes (Express, Hono/Workers). Either list the example URL in `/.well-known/x402`, or return the 402 first when the request has no payment header and no input, and keep the 400 for input that is present but invalid.
 
 ## What "valid" means
 
