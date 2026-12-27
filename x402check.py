@@ -146,6 +146,32 @@ def _fill(u, pp):
     return re.sub(r"/:([A-Za-z_][A-Za-z0-9_]*)", lambda m: "/" + str(pp[m.group(1)]) if m.group(1) in pp else m.group(0), u)
 
 
+CDP_VALIDATE = "https://api.cdp.coinbase.com/platform/v2/x402/validate"
+
+
+def cdp_validate(url, method="GET"):
+    """Ask Coinbase's public x402 validator (no key) for its verdict on one resource."""
+    body = json.dumps({"resource": url, "method": method}).encode()
+    req = urllib.request.Request(CDP_VALIDATE, data=body, method="POST",
+                                 headers={"Content-Type": "application/json", "User-Agent": UA})
+    try:
+        with urllib.request.urlopen(req, timeout=40) as r:
+            d = json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        try:
+            d = json.loads(e.read())
+        except Exception:
+            return {"error": f"HTTP {e.code}"}
+    except Exception as e:
+        return {"error": str(e)}
+    failed = [f"{c.get('check')}: {c.get('detail')}" for c in d.get("preflight", [])
+              if not c.get("passed") and c.get("severity") == "required" and not str(c.get("detail", "")).startswith("Skipped")]
+    return {"valid": d.get("valid"), "statusCode": d.get("statusCode"),
+            "outcome": (d.get("simulation") or {}).get("outcome"),
+            "rejection": (d.get("simulation") or {}).get("rejectionReason"),
+            "bazaar_indexed": bool((d.get("index") or {}).get("active")), "failed_required": failed}
+
+
 def manifest_urls(murl):
     st, hd, bd = request("GET", murl, timeout=30, limit=20_000_000)
     if st != 200:
@@ -184,6 +210,7 @@ def main():
     ap.add_argument("--url", action="append", default=[])
     ap.add_argument("--json")
     ap.add_argument("--delay", type=float, default=0.0, help="seconds between requests (be polite to rate-limited hosts)")
+    ap.add_argument("--cdp", choices=["fail", "all"], help="also ask Coinbase's public x402 validator (Bazaar preflight) about failing (or all) resources")
     a = ap.parse_args()
     global DELAY
     DELAY = a.delay
@@ -207,6 +234,20 @@ def main():
             f"{r.get('method')} v{r.get('x402Version')} {','.join(r.get('networks', []))}" if r["ok"] else \
             " / ".join(f"{t['method']} {t['status']}" for t in r["tries"]) + (" -> " + "; ".join(r["hint"]) if r["hint"] else "")
         print(f"{mark}  {r['url']}  {detail}")
+    if a.cdp:
+        print("\nCoinbase x402 validator (Bazaar preflight):")
+        for r in results:
+            if a.cdp == "fail" and r["ok"] is not False:
+                continue
+            m = r.get("method") or ("POST" if any(t["method"] == "POST" and t["status"] not in (404, 405) for t in r["tries"]) else "GET")
+            v = cdp_validate(r["url"], m)
+            r["cdp"] = v
+            if "error" in v:
+                print(f"  ?     {r['url']}  validator error: {v['error']}")
+                continue
+            tag = "VALID" if v["valid"] else "REJECT"
+            extra = "" if v["valid"] else "  " + "; ".join(v["failed_required"][:2] or [v.get("rejection") or ""])
+            print(f"  {tag:6} {m:4} {r['url']}  http={v['statusCode']} bazaar_indexed={v['bazaar_indexed']}{extra}")
     free = sum(1 for r in results if r.get("free") or r.get("auth"))
     print(f"\n{len(results) - len(bad) - free - len(unk)}/{len(results)} resources return a valid unpaid x402 challenge"
           + (f", {free} free/auth-only" if free else "") + (f", {len(bad)} FAIL" if bad else "") + (f", {len(unk)} inconclusive (429/unreachable)" if unk else ""))
