@@ -1,7 +1,5 @@
 # x402-conformance-check
 
-> **Live board:** every known x402 seller checked around the clock at [x402 Watch](https://pnelycri.github.io/x402-watch/), with free status API, README badges, and $0.01 deep checks paid over x402.
-
 Checks that every paid URL answers an **unpaid, body-less** request with a valid x402 `402` challenge. It runs as a one-file Python script (standard library only) or as a GitHub Action.
 
 ## Why it matters
@@ -48,6 +46,21 @@ python3 x402check.py --manifest https://api.example.com/.well-known/x402 --cdp f
 ```
 
 `--cdp` sends each failing resource (or every resource, with `all`) to Coinbase's public x402 validator. It runs the same preflight the CDP Bazaar uses and needs no key. For each resource you get VALID or REJECT, the first failed required checks, and whether the resource is currently active in the Bazaar index. Coinbase's validator may send the example input from your Bazaar extension. That means a route can be VALID there and still fail body-less probers (other indexes, simple agents), and the report shows both views.
+
+### Replay your OpenAPI examples (validation-first sellers)
+
+```bash
+python3 x402check.py --openapi https://api.example.com/openapi.json --json routes.json
+```
+
+Many sellers validate input before the payment check, so a bare unpaid request gets a 400 and crawlers never see the price. `--openapi` takes each paid operation (marked with `x-payment-info` or a `402` response), fills in the path, required query and JSON body from the examples in your own spec, and probes it twice: once bare, and once with the example. Both statuses are reported:
+
+```
+PASS  GET  https://api.example.com/v1/fx/rate?base_currency=EUR&quote_currency=USD  (bare: 400, with example: 402)
+21/21 paid operations return a valid 402 with their documented example input; 21 of those do NOT return a 402 to a bare unpaid probe (crawlers and validators see a failure)
+```
+
+If you see `bare: 400, with example: 402`, your paywall works but discovery can't see it. Either list the example URL in `/.well-known/x402`, or return the 402 first when the request has no payment header and no input, and keep the 400 for input that is present but invalid.
 
 ## What "valid" means
 
