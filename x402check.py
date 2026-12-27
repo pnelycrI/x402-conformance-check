@@ -173,11 +173,20 @@ def cdp_validate(url, method="GET"):
 
 
 def manifest_urls(murl):
-    st, hd, bd = request("GET", murl, timeout=30, limit=20_000_000)
-    if st != 200:
-        raise SystemExit(f"manifest {murl} -> HTTP {st}")
-    j = json.loads(bd)
-    base = re.match(r"https?://[^/]+", murl).group(0)
+    if not re.match(r"https?://", murl):
+        # local draft manifest (path or file://): test it before you deploy it
+        path = murl[7:] if murl.startswith("file://") else murl
+        with open(path, "rb") as fh:
+            j = json.loads(fh.read())
+        base = (j.get("url") or j.get("baseUrl") or "").rstrip("/")
+        m = re.match(r"https?://[^/]+", base)
+        base = m.group(0) if m else ""
+    else:
+        st, hd, bd = request("GET", murl, timeout=30, limit=20_000_000)
+        if st != 200:
+            raise SystemExit(f"manifest {murl} -> HTTP {st}")
+        j = json.loads(bd)
+        base = re.match(r"https?://[^/]+", murl).group(0)
     out = []
     entries = []
     for key in ("resources", "items", "data", "endpoints"):
@@ -206,7 +215,7 @@ def manifest_urls(murl):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--manifest", action="append", default=[])
+    ap.add_argument("--manifest", action="append", default=[], help="manifest URL, or a local JSON file to test a draft before deploying")
     ap.add_argument("--url", action="append", default=[])
     ap.add_argument("--json")
     ap.add_argument("--delay", type=float, default=0.0, help="seconds between requests (be polite to rate-limited hosts)")
