@@ -31,6 +31,14 @@ PASS  https://api.example.io/api/chain/allowance  GET v2 eip155:8453
 12/34 resources return a valid unpaid x402 challenge, 3 free (200), 19 FAIL
 ```
 
+### Cross-check with Coinbase's validator
+
+```bash
+python3 x402check.py --manifest https://api.example.com/.well-known/x402 --cdp fail   # or --cdp all
+```
+
+`--cdp` sends each failing resource (or every resource, with `all`) to Coinbase's public x402 validator. It runs the same preflight the CDP Bazaar uses and needs no key. For each resource you get VALID or REJECT, the first failed required checks, and whether the resource is currently active in the Bazaar index. Coinbase's validator may send the example input from your Bazaar extension. That means a route can be VALID there and still fail body-less probers (other indexes, simple agents), and the report shows both views.
+
 ## What "valid" means
 
 - The status is `402`.
