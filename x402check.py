@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""x402-conformance-check: does every paid URL answer an unpaid request with a valid x402 challenge?
+
+Crawlers, conformance indexes and agents probe x402 resources WITHOUT a body and WITHOUT payment.
+If a route validates its body (400), routes only POST (404/405), or is a template (/item/:id)
+before it issues the 402, the probe records "no valid 402", and the seller gets a bad grade
+and loses discovery, even though paid calls work.
+
+Usage:
+  python3 x402check.py --manifest https://api.example.com/.well-known/x402
+  python3 x402check.py --url https://api.example.com/v1/thing --url https://api.example.com/v1/other
+  python3 x402check.py --manifest ... --json report.json
+Exit code 0 = every resource passed; 1 = at least one failed; 2 = usage/manifest error.
+Standard library only.
+"""
+import argparse, base64, json, re, sys, urllib.request, urllib.error
+
+UA = "x402-conformance-check/0.1 (+https://github.com/pnelycrI/x402-conformance-check)"
+TEMPLATE = re.compile(r"/:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\}")
+
+
+def request(method, url, timeout=15):
+    data = b"" if method == "POST" else None
+    req = urllib.request.Request(url, method=method, data=data, headers={"User-Agent": UA, "Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, dict(r.headers), r.read(65536)
+    except urllib.error.HTTPError as e:
+        return e.code, dict(e.headers), e.read(65536)
+    except Exception as e:  # network error
+        return None, {}, str(e).encode()
+
+
+def b64json(s):
+    s = s.strip()
+    s += "=" * (-len(s) % 4)
+    for dec in (base64.b64decode, base64.urlsafe_b64decode):
+        try:
+            return json.loads(dec(s))
+        except Exception:
+            pass
+    return None
+
+
+def parse_challenge(status, headers, body):
+    """Return (ok, version, accepts, problem)."""
+    if status != 402:
+        return False, None, [], f"HTTP {status} instead of 402"
+    h = {k.lower(): v for k, v in headers.items()}
+    pr = h.get("payment-required") or h.get("x-payment-required")
+    obj, version = None, None
+    if pr:
+        obj = b64json(pr)
+        if obj is None:
+            return False, None, [], "PAYMENT-REQUIRED header is not base64 JSON"
+    else:
+        try:
+            obj = json.loads(body or b"{}")
+        except Exception:
+            return False, None, [], "402 without PAYMENT-REQUIRED header and body is not JSON"
+    version = obj.get("x402Version")
+    accepts = obj.get("accepts") or []
+    if not accepts:
+        return False, version, [], "402 challenge has no accepts[]"
+    need = ("scheme", "network", "payTo", "asset")
+    for a in accepts:
+        miss = [k for k in need if not a.get(k)]
+        if miss:
+            return False, version, accepts, f"accepts entry missing {','.join(miss)}"
+        if not (a.get("amount") or a.get("maxAmountRequired")):
+            return False, version, accepts, "accepts entry has no amount/maxAmountRequired"
+    return True, version, accepts, None
+
+
+def check(url):
+    res = {"url": url, "templated": bool(TEMPLATE.search(url)), "tries": []}
+    for m in ("GET", "POST"):
+        st, hd, bd = request(m, url)
+        ok, ver, acc, prob = parse_challenge(st, hd, bd)
+        res["tries"].append({"method": m, "status": st, "ok": ok, "problem": prob,
+                             "body": None if ok else bd[:160].decode("utf-8", "replace")})
+        if ok:
+            res.update(ok=True, method=m, x402Version=ver,
+                       networks=sorted({a.get("network") for a in acc}))
+            return res
+    if any(t["status"] == 200 for t in res["tries"]):
+        res.update(ok=True, free=True, method="GET" if res["tries"][0]["status"] == 200 else "POST")
+        return res
+    res["ok"] = False
+    hint = []
+    sts = [t["status"] for t in res["tries"]]
+    if res["templated"]:
+        hint.append("route template listed as a URL: list a concrete example (e.g. /stock/AAPL) or answer templates with the 402")
+    if 400 in sts or 422 in sts or 415 in sts:
+        hint.append("body/params validated before payment: return the 402 first when no payment header is present, validate on the paid retry")
+    if 404 in sts or 405 in sts:
+        hint.append("route not reachable with this method: answer GET/HEAD with the same 402, or list the method in the manifest")
+    if None in sts:
+        hint.append("network error/timeout")
+    res["hint"] = hint
+    return res
+
+
+def manifest_urls(murl):
+    st, hd, bd = request("GET", murl)
+    if st != 200:
+        raise SystemExit(f"manifest {murl} -> HTTP {st}")
+    j = json.loads(bd)
+    base = re.match(r"https?://[^/]+", murl).group(0)
+    out = []
+    for x in (j.get("resources") or j.get("items") or []):
+        u = x if isinstance(x, str) else (x.get("resource") or x.get("url"))
+        if not u:
+            continue
+        u = u.split(" ", 1)[1] if re.match(r"^(GET|POST|PUT|DELETE) ", u) else u
+        out.append(u if u.startswith("http") else base + u)
+    if not out and j.get("services"):
+        raise SystemExit("manifest uses a custom 'services' shape with no resource URLs; pass --url for each paid route")
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--manifest", action="append", default=[])
+    ap.add_argument("--url", action="append", default=[])
+    ap.add_argument("--json")
+    a = ap.parse_args()
+    urls = list(a.url)
+    for m in a.manifest:
+        urls += manifest_urls(m)
+    if not urls:
+        ap.print_usage(); return 2
+    results = [check(u) for u in urls]
+    bad = [r for r in results if not r["ok"]]
+    for r in results:
+        mark = ("FREE" if r.get("free") else "PASS") if r["ok"] else "FAIL"
+        detail = "answers 200 without payment (free route listed in manifest)" if r.get("free") else \
+            f"{r.get('method')} v{r.get('x402Version')} {','.join(r.get('networks', []))}" if r["ok"] else \
+            " / ".join(f"{t['method']} {t['status']}" for t in r["tries"]) + (" -> " + "; ".join(r["hint"]) if r["hint"] else "")
+        print(f"{mark}  {r['url']}  {detail}")
+    free = sum(1 for r in results if r.get("free"))
+    print(f"\n{len(results) - len(bad) - free}/{len(results)} resources return a valid unpaid x402 challenge"
+          + (f", {free} free (200)" if free else "") + (f", {len(bad)} FAIL" if bad else ""))
+    if a.json:
+        json.dump(results, open(a.json, "w"), indent=1)
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
