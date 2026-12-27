@@ -114,6 +114,11 @@ def check(url):
         res.update(ok=True, free=True, method="GET" if res["tries"][0]["status"] == 200 else "POST")
         return res
     sts = [t["status"] for t in res["tries"]]
+    if re.search(r"/mcp/?(?:[?#].*)?$", url) and all(x in (400, 405, 406, 415) for x in sts):
+        # MCP Streamable HTTP: x402 payment rides inside JSON-RPC tool calls, not on a bare 402
+        res.update(ok=None, inconclusive=True, mcp=True,
+                   hint=["MCP endpoint: paid per tool call over JSON-RPC, not testable with a bare HTTP probe"])
+        return res
     if all(x in (429, None, 502, 503, 504) for x in sts):
         res.update(ok=None, inconclusive=True,
                    hint=["rate-limited / unreachable during the probe: re-run with --delay"])
@@ -289,7 +294,7 @@ def main():
             print(f"  {tag:6} {m:4} {r['url']}  http={v['statusCode']} bazaar_indexed={v['bazaar_indexed']}{extra}")
     free = sum(1 for r in results if r.get("free") or r.get("auth"))
     print(f"\n{len(results) - len(bad) - free - len(unk)}/{len(results)} resources return a valid unpaid x402 challenge"
-          + (f", {free} free/auth-only" if free else "") + (f", {len(bad)} FAIL" if bad else "") + (f", {len(unk)} inconclusive (429/unreachable)" if unk else ""))
+          + (f", {free} free/auth-only" if free else "") + (f", {len(bad)} FAIL" if bad else "") + (f", {len(unk)} inconclusive (rate-limited, unreachable or MCP)" if unk else ""))
     if a.json:
         json.dump(results, open(a.json, "w"), indent=1)
     return 1 if bad else 0
