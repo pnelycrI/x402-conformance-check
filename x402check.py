@@ -54,6 +54,8 @@ def parse_challenge(status, headers, body):
         if obj is None:
             return False, None, [], "PAYMENT-REQUIRED header is not base64 JSON"
     else:
+        if body and b"DEPLOYMENT_DISABLED" in body[:400]:
+            return False, None, [], "hosting 402, not x402: Vercel has disabled this deployment (billing/usage limit), so the whole service is down"
         try:
             obj = json.loads(body or b"{}")
         except Exception:
