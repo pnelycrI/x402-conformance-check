@@ -345,7 +345,8 @@ def openapi_ops(spec_url):
             if body is None:
                 body = _example(spec, js.get("schema"))
         full = base + url + ("?" + urllib.parse.urlencode(q, doseq=True) if q else "")
-        out.append({"method": m, "path": path, "bare": base + re.sub(r"\{[^}]+\}", "x", path), "url": full, "body": body})
+        # bare = same concrete path, but no query and no body: what a catalog crawler or validator sends
+        out.append({"method": m, "path": path, "bare": base + url, "url": full, "body": body})
     return out
 
 
