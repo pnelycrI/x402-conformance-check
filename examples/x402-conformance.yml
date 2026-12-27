@@ -1,0 +1,13 @@
+# Copy into your API repo as .github/workflows/x402-conformance.yml
+name: x402 conformance
+on:
+  schedule: [{cron: "*/30 * * * *"}]
+  workflow_dispatch:
+  push:
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: pnelycrI/x402-conformance-check@v0.1.0
+        with:
+          manifest: https://api.example.com/.well-known/x402
