@@ -13,7 +13,7 @@ Usage:
 Exit code 0 = every resource passed; 1 = at least one failed; 2 = usage/manifest error.
 Standard library only.
 """
-import argparse, base64, json, re, sys, urllib.request, urllib.error
+import argparse, base64, json, re, sys, time, urllib.request, urllib.error
 
 UA = "x402-conformance-check/0.1 (+https://github.com/pnelycrI/x402-conformance-check)"
 TEMPLATE = re.compile(r"/:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\}")
@@ -74,10 +74,19 @@ def parse_challenge(status, headers, body):
     return True, version, accepts, None
 
 
+DELAY = 0.0
+
+
 def check(url):
     res = {"url": url, "templated": bool(TEMPLATE.search(url)), "tries": []}
     for m in ("GET", "POST"):
+        if DELAY:
+            time.sleep(DELAY)
         st, hd, bd = request(m, url)
+        if st == 429:  # back off once, honouring Retry-After (capped)
+            ra = {k.lower(): v for k, v in hd.items()}.get("retry-after", "2")
+            time.sleep(min(float(ra) if str(ra).replace(".", "", 1).isdigit() else 2.0, 10.0))
+            st, hd, bd = request(m, url)
         ok, ver, acc, prob = parse_challenge(st, hd, bd)
         res["tries"].append({"method": m, "status": st, "ok": ok, "problem": prob,
                              "body": None if ok else bd[:160].decode("utf-8", "replace")})
@@ -91,9 +100,13 @@ def check(url):
     if any(t["status"] == 200 for t in res["tries"]):
         res.update(ok=True, free=True, method="GET" if res["tries"][0]["status"] == 200 else "POST")
         return res
+    sts = [t["status"] for t in res["tries"]]
+    if all(x in (429, None, 502, 503, 504) for x in sts):
+        res.update(ok=None, inconclusive=True,
+                   hint=["rate-limited / unreachable during the probe: re-run with --delay"])
+        return res
     res["ok"] = False
     hint = []
-    sts = [t["status"] for t in res["tries"]]
     if res["templated"]:
         hint.append("route template listed as a URL: list a concrete example (e.g. /stock/AAPL) or answer templates with the 402")
     if 400 in sts or 422 in sts or 415 in sts:
@@ -115,7 +128,9 @@ def manifest_urls(murl):
     out = []
     for x in (j.get("resources") or j.get("items") or []):
         u = x if isinstance(x, str) else (x.get("resource") or x.get("url"))
-        if not u:
+        if isinstance(u, dict):  # e.g. {"resource": {"url": ...}}
+            u = u.get("url") or u.get("resource")
+        if not isinstance(u, str) or not u:
             continue
         u = u.split(" ", 1)[1] if re.match(r"^(GET|POST|PUT|DELETE) ", u) else u
         out.append(u if u.startswith("http") else base + u)
@@ -129,7 +144,10 @@ def main():
     ap.add_argument("--manifest", action="append", default=[])
     ap.add_argument("--url", action="append", default=[])
     ap.add_argument("--json")
+    ap.add_argument("--delay", type=float, default=0.0, help="seconds between requests (be polite to rate-limited hosts)")
     a = ap.parse_args()
+    global DELAY
+    DELAY = a.delay
     urls = list(a.url)
     for m in a.manifest:
         urls += manifest_urls(m)
@@ -138,8 +156,12 @@ def main():
             print("no resource URLs found in the manifest(s)"); return 2
         ap.print_usage(); return 2
     results = [check(u) for u in urls]
-    bad = [r for r in results if not r["ok"]]
+    bad = [r for r in results if r["ok"] is False]
+    unk = [r for r in results if r["ok"] is None]
     for r in results:
+        if r["ok"] is None:
+            print(f"SKIP  {r['url']}  " + " / ".join(f"{t['method']} {t['status']}" for t in r["tries"]) + " -> " + r["hint"][0])
+            continue
         mark = ("AUTH" if r.get("auth") else "FREE" if r.get("free") else "PASS") if r["ok"] else "FAIL"
         detail = "SIWX identity challenge (auth-only route, not a payment failure)" if r.get("auth") else \
             "answers 200 without payment (free route listed in manifest)" if r.get("free") else \
@@ -147,8 +169,8 @@ def main():
             " / ".join(f"{t['method']} {t['status']}" for t in r["tries"]) + (" -> " + "; ".join(r["hint"]) if r["hint"] else "")
         print(f"{mark}  {r['url']}  {detail}")
     free = sum(1 for r in results if r.get("free") or r.get("auth"))
-    print(f"\n{len(results) - len(bad) - free}/{len(results)} resources return a valid unpaid x402 challenge"
-          + (f", {free} free/auth-only" if free else "") + (f", {len(bad)} FAIL" if bad else ""))
+    print(f"\n{len(results) - len(bad) - free - len(unk)}/{len(results)} resources return a valid unpaid x402 challenge"
+          + (f", {free} free/auth-only" if free else "") + (f", {len(bad)} FAIL" if bad else "") + (f", {len(unk)} inconclusive (429/unreachable)" if unk else ""))
     if a.json:
         json.dump(results, open(a.json, "w"), indent=1)
     return 1 if bad else 0
