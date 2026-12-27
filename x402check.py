@@ -62,6 +62,8 @@ def parse_challenge(status, headers, body):
             obj = json.loads(body or b"{}")
         except Exception:
             return False, None, [], "402 without PAYMENT-REQUIRED header and body is not JSON"
+    if not isinstance(obj, dict):
+        return False, None, [], "402 challenge is not a JSON object"
     version = obj.get("x402Version")
     accepts = obj.get("accepts") or []
     if not accepts:
