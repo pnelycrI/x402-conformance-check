@@ -92,6 +92,73 @@ def parse_challenge(status, headers, body):
 DELAY = 0.0
 
 
+def challenge_obj(headers, body):
+    h = {k.lower(): v for k, v in (headers or {}).items()}
+    if h.get("payment-required"):
+        return b64json(h["payment-required"])
+    try:
+        o = json.loads(body or b"{}")
+        return o if isinstance(o, dict) else None
+    except Exception:
+        return None
+
+
+def _schema_issues(value, schema, path):
+    """Small JSON-schema subset (type/enum/pattern/required/properties): enough to catch examples that fail their own schema."""
+    out = []
+    if not isinstance(schema, dict):
+        return out
+    if "enum" in schema and value not in schema["enum"]:
+        out.append(f"{path}: {json.dumps(value)[:40]} not in enum {schema['enum'][:6]}")
+    if "const" in schema and value != schema["const"]:
+        out.append(f"{path}: must be {json.dumps(schema['const'])}")
+    if isinstance(value, str) and schema.get("pattern"):
+        try:
+            if not re.search(schema["pattern"], value):
+                out.append(f"{path}: {json.dumps(value)[:40]} does not match pattern {schema['pattern']}")
+        except re.error:
+            pass
+    if isinstance(value, dict):
+        for r in schema.get("required") or []:
+            if r not in value:
+                out.append(f"{path}.{r}: required by the schema but missing from the example")
+        for k, sub in (schema.get("properties") or {}).items():
+            if k in value:
+                out += _schema_issues(value[k], sub, f"{path}.{k}")
+    return out
+
+
+def lint_bazaar(obj, method):
+    """Offline checks for what Coinbase's validator reports as 'invalid discovery configuration'."""
+    if not isinstance(obj, dict):
+        return []
+    w = []
+    res = obj.get("resource") if isinstance(obj.get("resource"), dict) else {}
+    if len(res.get("description") or "") > 500:
+        w.append(f"resource.description is {len(res['description'])} chars (Coinbase validator max 500)")
+    b = (obj.get("extensions") or {}).get("bazaar")
+    if not isinstance(b, dict):
+        return w + ["no extensions.bazaar block: Bazaar can't describe this route (no input/output metadata)"]
+    info = b.get("info") if isinstance(b.get("info"), dict) else {}
+    inp = info.get("input") if isinstance(info.get("input"), dict) else None
+    if inp is None:
+        return w + ["extensions.bazaar.info.input missing"]
+    if inp.get("type", "http") == "http":
+        if not inp.get("method"):
+            w.append("bazaar info.input.method missing (required for HTTP resources)")
+    sch = b.get("schema") if isinstance(b.get("schema"), dict) else {}
+    props = sch.get("properties") or {}
+    w += _schema_issues(inp, props.get("input"), "input")
+    out = info.get("output") if isinstance(info.get("output"), dict) else None
+    if out is not None and isinstance(props.get("output"), dict):
+        w += _schema_issues(out, props["output"], "output")
+    ph = [f"{k}.{pk}={pv}" for k in ("pathParams", "queryParams") for pk, pv in (inp.get(k) or {}).items()
+          if isinstance(pv, str) and re.fullmatch(r":[A-Za-z_]\w*|\{[^}]+\}", pv)]
+    if ph:
+        w.append("info.input uses route placeholders instead of example values: " + ", ".join(ph[:5]))
+    return w
+
+
 def check(url):
     res = {"url": url, "templated": bool(TEMPLATE.search(url)), "tries": []}
     for m in ("GET", "POST"):
@@ -108,6 +175,9 @@ def check(url):
         if ok:
             res.update(ok=True, method=m, x402Version=ver,
                        networks=sorted({a.get("network") for a in acc}))
+            lint = lint_bazaar(challenge_obj(hd, bd), m)
+            if lint:
+                res["lint"] = lint
             return res
     if any("SIWX auth challenge" in (t.get("problem") or "") for t in res["tries"]):
         res.update(ok=True, auth="siwx")
@@ -439,6 +509,8 @@ def main():
             f"{r.get('method')} v{r.get('x402Version')} {','.join(r.get('networks', []))}" if r["ok"] else \
             " / ".join(f"{t['method']} {t['status']}" for t in r["tries"]) + (" -> " + "; ".join(r["hint"]) if r["hint"] else "")
         print(f"{mark}  {r['url']}  {detail}")
+        for wmsg in r.get("lint", [])[:4]:
+            print(f"      WARN bazaar: {wmsg}")
     if a.cdp:
         print("\nCoinbase x402 validator (Bazaar preflight):")
         for r in results:
@@ -454,8 +526,10 @@ def main():
             extra = "" if v["valid"] else "  " + "; ".join(v["failed_required"][:2] or [v.get("rejection") or ""])
             print(f"  {tag:6} {m:4} {r['url']}  http={v['statusCode']} bazaar_indexed={v['bazaar_indexed']}{extra}")
     free = sum(1 for r in results if r.get("free") or r.get("auth"))
+    linted = sum(1 for r in results if r.get("lint"))
     print(f"\n{len(results) - len(bad) - free - len(unk)}/{len(results)} resources return a valid unpaid x402 challenge"
-          + (f", {free} free/auth-only" if free else "") + (f", {len(bad)} FAIL" if bad else "") + (f", {len(unk)} inconclusive (rate-limited, unreachable or MCP)" if unk else ""))
+          + (f", {free} free/auth-only" if free else "") + (f", {len(bad)} FAIL" if bad else "") + (f", {len(unk)} inconclusive (rate-limited, unreachable or MCP)" if unk else "")
+          + (f"; {linted} with bazaar discovery warnings (Coinbase's validator may reject them as 'invalid discovery configuration')" if linted else ""))
     if a.json:
         json.dump(results, open(a.json, "w"), indent=1)
     return 1 if bad else 0
