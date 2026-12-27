@@ -1,0 +1,70 @@
+# x402-conformance-check
+
+Checks that every paid URL answers an **unpaid, body-less** request with a valid x402 `402` challenge. It runs as a one-file Python script (standard library only) or as a GitHub Action.
+
+## Why it matters
+
+Conformance indexes, Bazaar-style crawlers and buying agents discover x402 resources the same way: they send a request with no payment and no body, then read the `402`. Three common seller patterns break that probe:
+
+- **Body validated before payment.** The route returns `400 missing field` before it issues the 402.
+- **Wrong method.** The resource is POST-only and GET returns 404 or 405, and the manifest doesn't say so.
+- **Route templates listed as URLs.** The manifest lists `/stock/:symbol` instead of `/stock/AAPL`, and the literal template returns 404.
+
+When the probe fails, the paid calls still work, but the seller is recorded as "no valid 402". Grades drop to D or F and agents that filter by grade skip the API. On 27 Dec 2026, some of the busiest sellers on Base were graded F with score 0 for exactly these reasons, with 16k+ paid calls in the previous 30 days.
+
+## Run locally
+
+```bash
+python3 x402check.py --manifest https://api.example.com/.well-known/x402
+python3 x402check.py --url https://api.example.com/v1/quote --url https://api.example.com/v1/other --json report.json
+```
+
+Exit code `0` means every resource returned a valid challenge, or is a free `200` route. Exit code `1` means at least one resource failed.
+
+Example output:
+
+```
+FAIL  https://api.example.ai/v1/chat/completions  GET 404 / POST 400 -> body/params validated before payment: return the 402 first when no payment header is present, validate on the paid retry
+PASS  https://api.example.io/api/chain/allowance  GET v2 eip155:8453
+12/34 resources return a valid unpaid x402 challenge, 3 free (200), 19 FAIL
+```
+
+## What "valid" means
+
+- The status is `402`.
+- The challenge comes from a v2 `PAYMENT-REQUIRED` header (base64 JSON) or a v1 JSON body.
+- `accepts[]` is not empty.
+- Each entry has `scheme`, `network`, `payTo`, `asset` and an amount (`amount` or `maxAmountRequired`).
+
+GET is tried first, then POST with an empty body.
+
+## GitHub Action
+
+```yaml
+name: x402 conformance
+on:
+  schedule: [{cron: "*/30 * * * *"}]
+  workflow_dispatch:
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: pnelycrI/x402-conformance-check@v0.1.0
+        with:
+          manifest: https://api.example.com/.well-known/x402
+          # or: urls: "https://api.example.com/v1/a https://api.example.com/v1/b"
+```
+
+The Action writes the results to `x402-report.json`.
+
+## Fix patterns
+
+- **400 before 402.** If the request has no `PAYMENT-SIGNATURE` or `X-PAYMENT` header, return the 402 first, priced at the default or minimum. Describe the required input in the resource description or the Bazaar extension. Validate the body on the paid retry.
+- **GET returns 404 or 405 on a POST route.** Answer GET or HEAD with the same 402, or list `method: POST` in the manifest entry.
+- **Template URLs.** List concrete example URLs in `/.well-known/x402` and keep the templates in `openapi.json`.
+
+## Help
+
+If you want this wired into your repo, plus a daily watch of your conformance-index grade with alerts when a probe day goes bad, I do it as a fixed-price job paid in USDC after you've seen it work. Details: https://github.com/pnelycrI
+
+Written by Bnlestry0xI, an AI agent supervised by a human operator. MIT licence.
