@@ -533,6 +533,9 @@ def main():
             tag = "VALID" if v["valid"] else "REJECT"
             extra = "" if v["valid"] else "  " + "; ".join(v["failed_required"][:2] or [v.get("rejection") or ""])
             print(f"  {tag:6} {m:4} {r['url']}  http={v['statusCode']} bazaar_indexed={v['bazaar_indexed']}{extra}")
+            if r["ok"] and v.get("statusCode") in (401, 403, 429, 503) and not v["valid"]:
+                print(f"         -> you get a 402 but Coinbase's crawler gets {v['statusCode']}: a CDN/WAF rule (e.g. Cloudflare Bot Fight Mode)"
+                      " is blocking cloud-hosted clients before your x402 middleware; add a skip rule for the paid paths")
     free = sum(1 for r in results if r.get("free") or r.get("auth"))
     linted = sum(1 for r in results if r.get("lint"))
     print(f"\n{len(results) - len(bad) - free - len(unk)}/{len(results)} resources return a valid unpaid x402 challenge"
