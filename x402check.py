@@ -223,6 +223,11 @@ def manifest_urls(murl):
             continue
         u = u.split(" ", 1)[1] if re.match(r"^(GET|POST|PUT|PATCH|DELETE) ", u) else u
         u = _fill(u, pp)
+        if isinstance(x, dict) and re.search(r"\{[^}]+\}|/:[A-Za-z_]", u):
+            ex = x.get("example") if isinstance(x.get("example"), dict) else {}
+            concrete = ex.get("url") or ex.get("path")  # e.g. endpoints[].example.path = "/v2/reputation/0xd8dA..."
+            if isinstance(concrete, str) and concrete.startswith(("/", "http")):
+                u = concrete.split(" ", 1)[1] if re.match(r"^(GET|POST|PUT|PATCH|DELETE) ", concrete) else concrete
         out.append(u if u.startswith("http") else base + u)
     if not out and j.get("services"):
         raise SystemExit("manifest uses a custom 'services' shape with no resource URLs; pass --url for each paid route")
