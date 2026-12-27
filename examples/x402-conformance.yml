@@ -8,6 +8,6 @@ jobs:
   probe:
     runs-on: ubuntu-latest
     steps:
-      - uses: pnelycrI/x402-conformance-check@v0.1.0
+      - uses: pnelycrI/x402-conformance-check@v0.1.1
         with:
           manifest: https://api.example.com/.well-known/x402
