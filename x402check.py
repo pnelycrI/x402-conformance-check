@@ -119,6 +119,33 @@ def check(url):
     return res
 
 
+def _find_path_params(obj, depth=0):
+    """Return the first dict found under a key named pathParams (Bazaar-style discovery examples)."""
+    if depth > 6:
+        return None
+    if isinstance(obj, dict):
+        pp = obj.get("pathParams")
+        if isinstance(pp, dict) and pp and all(isinstance(v, (str, int, float)) for v in pp.values()):
+            return pp
+        for v in obj.values():
+            r = _find_path_params(v, depth + 1)
+            if r:
+                return r
+    elif isinstance(obj, list):
+        for v in obj:
+            r = _find_path_params(v, depth + 1)
+            if r:
+                return r
+    return None
+
+
+def _fill(u, pp):
+    if not pp:
+        return u
+    u = re.sub(r"\{([A-Za-z_][A-Za-z0-9_]*)\}", lambda m: str(pp.get(m.group(1), m.group(0))), u)
+    return re.sub(r"/:([A-Za-z_][A-Za-z0-9_]*)", lambda m: "/" + str(pp[m.group(1)]) if m.group(1) in pp else m.group(0), u)
+
+
 def manifest_urls(murl):
     st, hd, bd = request("GET", murl, timeout=30, limit=20_000_000)
     if st != 200:
@@ -126,13 +153,25 @@ def manifest_urls(murl):
     j = json.loads(bd)
     base = re.match(r"https?://[^/]+", murl).group(0)
     out = []
-    for x in (j.get("resources") or j.get("items") or []):
-        u = x if isinstance(x, str) else (x.get("resource") or x.get("url"))
-        if isinstance(u, dict):  # e.g. {"resource": {"url": ...}}
-            u = u.get("url") or u.get("resource")
+    entries = []
+    for key in ("resources", "items", "data", "endpoints"):
+        if isinstance(j.get(key), list):
+            entries = j[key]
+            break
+    for x in entries:
+        if isinstance(x, str):
+            u, pp = x, None
+        elif isinstance(x, dict):
+            u = x.get("resource") or x.get("url") or x.get("path") or x.get("endpoint")
+            if isinstance(u, dict):  # e.g. {"resource": {"url": ...}}
+                u = u.get("url") or u.get("resource")
+            pp = _find_path_params(x)  # use the seller's own example values for templates
+        else:
+            continue
         if not isinstance(u, str) or not u:
             continue
-        u = u.split(" ", 1)[1] if re.match(r"^(GET|POST|PUT|DELETE) ", u) else u
+        u = u.split(" ", 1)[1] if re.match(r"^(GET|POST|PUT|PATCH|DELETE) ", u) else u
+        u = _fill(u, pp)
         out.append(u if u.startswith("http") else base + u)
     if not out and j.get("services"):
         raise SystemExit("manifest uses a custom 'services' shape with no resource URLs; pass --url for each paid route")
