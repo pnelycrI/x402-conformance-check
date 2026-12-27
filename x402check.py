@@ -68,14 +68,23 @@ def parse_challenge(status, headers, body):
         if "siwx" in json.dumps(obj).lower() or "sign-in-with-x" in json.dumps(obj).lower():
             return False, version, [], "SIWX auth challenge (identity-gated route, no price): mark it as auth-only in the manifest"
         return False, version, [], "402 challenge has no accepts[]"
+    # A client pays with ANY one usable entry; extra rails (e.g. Nevermined card plans with no payTo)
+    # must not fail the whole challenge. Fail only when no entry is usable.
     need = ("scheme", "network", "payTo", "asset")
+    usable, first_problem = [], None
     for a in accepts:
+        if not isinstance(a, dict):
+            continue
         miss = [k for k in need if not a.get(k)]
         if miss:
-            return False, version, accepts, f"accepts entry missing {','.join(miss)}"
-        if not (a.get("amount") or a.get("maxAmountRequired")):
-            return False, version, accepts, "accepts entry has no amount/maxAmountRequired"
-    return True, version, accepts, None
+            first_problem = first_problem or f"accepts entry ({a.get('scheme')}) missing {','.join(miss)}"
+        elif not (a.get("amount") or a.get("maxAmountRequired")):
+            first_problem = first_problem or "accepts entry has no amount/maxAmountRequired"
+        else:
+            usable.append(a)
+    if not usable:
+        return False, version, accepts, first_problem or "no usable accepts entry"
+    return True, version, usable, None
 
 
 DELAY = 0.0
