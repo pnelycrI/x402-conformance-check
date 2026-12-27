@@ -117,6 +117,9 @@ def check(url):
         hint.append("route not reachable with this method: answer GET/HEAD with the same 402, or list the method in the manifest")
     if None in sts:
         hint.append("network error/timeout")
+    for t in res["tries"]:
+        if t["status"] == 402 and t.get("problem") and t["problem"] not in hint:
+            hint.append(t["problem"])  # 402 that is not a usable x402 challenge: say why
     res["hint"] = hint
     return res
 
