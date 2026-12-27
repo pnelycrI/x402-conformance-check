@@ -70,6 +70,23 @@ python3 x402check.py --openapi https://api.example.com/openapi.json --emit-fix .
 # x402-fix/bazaar-info-input.json  the extensions.bazaar info.input block to add to each route's 402
 ``` Either list the example URL in `/.well-known/x402`, or return the 402 first when the request has no payment header and no input, and keep the 400 for input that is present but invalid.
 
+### Bazaar discovery lint (offline)
+
+Every passing route's 402 is also checked for the problems Coinbase's validator reports as `invalid discovery configuration`. These are shown as `WARN bazaar:` lines:
+
+- an `info.input` example that fails the extension's own `schema`: an enum, pattern, const or required field;
+- route placeholders such as `":multiplier"` used as example values;
+- `info.output.example` missing a field that the output schema marks as required;
+- a missing `info.input.method` or `extensions.bazaar` block;
+- `resource.description` over 500 characters.
+
+```
+PASS  https://api.example.com/v2/snapshot/:direction  GET v2 eip155:8453
+      WARN bazaar: input.pathParams.direction: ":direction" not in enum ['gainers', 'losers']
+```
+
+The route still takes payments, but the Bazaar can refuse to index or re-crawl it. This runs without a network call to Coinbase, so it scales to whole catalogs. Use `--cdp all` to confirm against the live validator.
+
 ## What "valid" means
 
 - The status is `402`.
