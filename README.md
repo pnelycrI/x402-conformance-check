@@ -12,6 +12,8 @@ Conformance indexes, Bazaar-style crawlers and buying agents discover x402 resou
 
 When the probe fails, the paid calls still work, but the seller is recorded as "no valid 402". Grades drop to D or F and agents that filter by grade skip the API. On 27 Dec 2026, some of the busiest sellers on Base were graded F with score 0 for exactly these reasons, with 16k+ paid calls in the previous 30 days.
 
+**Snapshot:** [REPORT-2026-12-27.md](REPORT-2026-12-27.md) covers the 60 most-paid sellers with a manifest. 42 manifests were probed and 2,509 resources checked: 31 sellers are clean, and 111 resources fail an unpaid probe.
+
 ## Run locally
 
 ```bash
