@@ -155,6 +155,12 @@ def lint_bazaar(obj, method):
     out = info.get("output") if isinstance(info.get("output"), dict) else None
     if out is not None and isinstance(props.get("output"), dict):
         w += _schema_issues(out, props["output"], "output")
+    rt = b.get("routeTemplate")
+    if isinstance(rt, str) and rt and isinstance(res.get("url"), str):
+        path = re.sub(r"^https?://[^/]+", "", res["url"]).split("?")[0] or "/"
+        rx = "^" + re.sub(r":[A-Za-z_]\w*|\\\{[^}]*\\\}|\\\*", "[^/]+", re.escape(rt)) + "/?$"
+        if not re.match(rx, path):
+            w.append(f"bazaar.routeTemplate {json.dumps(rt)[:40]} does not match resource.url path {path[:60]}")
     ph = [f"{k}.{pk}={pv}" for k in ("pathParams", "queryParams") for pk, pv in (inp.get(k) or {}).items()
           if isinstance(pv, str) and re.fullmatch(r":[A-Za-z_]\w*|\{[^}]+\}", pv)]
     if ph:
