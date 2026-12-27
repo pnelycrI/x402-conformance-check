@@ -20,7 +20,7 @@ TEMPLATE = re.compile(r"/:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\}")
 
 
 def request(method, url, timeout=15, limit=65536):
-    data = b"" if method == "POST" else None
+    data = b"" if method in ("POST", "PUT", "PATCH") else None
     req = urllib.request.Request(url, method=method, data=data, headers={"User-Agent": UA, "Accept": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -90,6 +90,7 @@ def parse_challenge(status, headers, body):
 
 
 DELAY = 0.0
+METHOD_HINT = {}  # url -> declared non-GET/POST method from a manifest ("PATCH /path")
 
 
 def challenge_obj(headers, body):
@@ -163,7 +164,7 @@ def lint_bazaar(obj, method):
 
 def check(url):
     res = {"url": url, "templated": bool(TEMPLATE.search(url)), "tries": []}
-    for m in ("GET", "POST"):
+    for m in ((METHOD_HINT[url],) if url in METHOD_HINT else ()) + ("GET", "POST"):
         if DELAY:
             time.sleep(DELAY)
         st, hd, bd = request(m, url)
@@ -309,14 +310,19 @@ def manifest_urls(murl):
             continue
         if not isinstance(u, str) or not u:
             continue
-        u = u.split(" ", 1)[1] if re.match(r"^(GET|POST|PUT|PATCH|DELETE) ", u) else u
+        mh = re.match(r"^(GET|POST|PUT|PATCH|DELETE) ", u)
+        u = u.split(" ", 1)[1] if mh else u
         u = _fill(u, pp)
         if isinstance(x, dict) and re.search(r"\{[^}]+\}|/:[A-Za-z_]", u):
             ex = x.get("example") if isinstance(x.get("example"), dict) else {}
             concrete = ex.get("url") or ex.get("path")  # e.g. endpoints[].example.path = "/v2/reputation/0xd8dA..."
             if isinstance(concrete, str) and concrete.startswith(("/", "http")):
                 u = concrete.split(" ", 1)[1] if re.match(r"^(GET|POST|PUT|PATCH|DELETE) ", concrete) else concrete
-        out.append(u if u.startswith("http") else base + u)
+        u = u if u.startswith("http") else base + u
+        meth = mh.group(1) if mh else (x.get("method") if isinstance(x, dict) and isinstance(x.get("method"), str) else None)
+        if meth and meth.upper() in ("PUT", "PATCH", "DELETE"):
+            METHOD_HINT[u] = meth.upper()  # probe with the declared method, not just GET/POST
+        out.append(u)
     if not out and j.get("services"):
         raise SystemExit("manifest uses a custom 'services' shape with no resource URLs; pass --url for each paid route")
     return out
