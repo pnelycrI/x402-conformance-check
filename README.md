@@ -1,5 +1,7 @@
 # x402-conformance-check
 
+> **Live board:** every known x402 seller checked around the clock at [x402 Watch](https://pnelycri.github.io/x402-watch/), with free status API, README badges, and $0.01 deep checks paid over x402.
+
 Checks that every paid URL answers an **unpaid, body-less** request with a valid x402 `402` challenge. It runs as a one-file Python script (standard library only) or as a GitHub Action.
 
 ## Why it matters
