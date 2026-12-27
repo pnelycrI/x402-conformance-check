@@ -47,6 +47,8 @@ def parse_challenge(status, headers, body):
     if status != 402:
         return False, None, [], f"HTTP {status} instead of 402"
     h = {k.lower(): v for k, v in headers.items()}
+    if h.get("x-vercel-error"):
+        return False, None, [], f"hosting 402, not x402: Vercel {h['x-vercel-error']} (deployment disabled, so the whole service is offline)"
     pr = h.get("payment-required") or h.get("x-payment-required")
     obj, version = None, None
     if pr:
