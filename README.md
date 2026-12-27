@@ -67,7 +67,7 @@ jobs:
   probe:
     runs-on: ubuntu-latest
     steps:
-      - uses: pnelycrI/x402-conformance-check@v0.1.0
+      - uses: pnelycrI/x402-conformance-check@v0.1.1
         with:
           manifest: https://api.example.com/.well-known/x402
           # or: urls: "https://api.example.com/v1/a https://api.example.com/v1/b"
