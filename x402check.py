@@ -19,14 +19,14 @@ UA = "x402-conformance-check/0.1 (+https://github.com/pnelycrI/x402-conformance-
 TEMPLATE = re.compile(r"/:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\}")
 
 
-def request(method, url, timeout=15):
+def request(method, url, timeout=15, limit=65536):
     data = b"" if method == "POST" else None
     req = urllib.request.Request(url, method=method, data=data, headers={"User-Agent": UA, "Accept": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
-            return r.status, dict(r.headers), r.read(65536)
+            return r.status, dict(r.headers), r.read(limit)
     except urllib.error.HTTPError as e:
-        return e.code, dict(e.headers), e.read(65536)
+        return e.code, dict(e.headers), e.read(limit)
     except Exception as e:  # network error
         return None, {}, str(e).encode()
 
@@ -102,7 +102,7 @@ def check(url):
 
 
 def manifest_urls(murl):
-    st, hd, bd = request("GET", murl)
+    st, hd, bd = request("GET", murl, timeout=30, limit=20_000_000)
     if st != 200:
         raise SystemExit(f"manifest {murl} -> HTTP {st}")
     j = json.loads(bd)
@@ -129,6 +129,8 @@ def main():
     for m in a.manifest:
         urls += manifest_urls(m)
     if not urls:
+        if a.manifest:
+            print("no resource URLs found in the manifest(s)"); return 2
         ap.print_usage(); return 2
     results = [check(u) for u in urls]
     bad = [r for r in results if not r["ok"]]
