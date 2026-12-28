@@ -105,7 +105,7 @@ Catalog checks (`listing:`):
 - a `localhost`/`127.0.0.1` URL (a dev settle got indexed) or a plain `http://` URL;
 - a route template (`/:id`, `{id}`) listed as the resource;
 - an unknown scheme, a non-`eip155` network, an asset outside the four B402 tokens, or an all-lower-case asset address;
-- a malformed `payTo`, or duplicate accepts entries.
+- a malformed `payTo`, or byte-identical (repeated) accepts entries. Two entries that differ only in `extra`/timeout, e.g. EIP-3009 vs. Permit2 for the same payTo, are legitimate and not flagged.
 
 The live probe (without `--offline`) also confirms that the URL still answers with a 402, runs the Bazaar discovery lint above on that 402, and reports `stale:` when the live accepts no longer offer the scheme/network/asset/payTo that the catalog lists. B402 records the transfer method (`eip3009`, `permit2-*`) where a 402 carries the x402 scheme, so the check compares `eip3009`/`permit2-exact` against `exact` and `permit2-upto` against `upto`.
 
