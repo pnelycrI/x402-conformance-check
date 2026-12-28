@@ -116,7 +116,11 @@ The same catalog checks work on any facilitator that serves the standard `/disco
 ```bash
 python3 x402check.py --discovery https://facilitator.goplausible.xyz/discovery/resources --offline
 python3 x402check.py --discovery https://facilitator.goplausible.xyz/discovery/resources --workers 8 --payto 0xYourPayTo
+# Coinbase's Bazaar, only the routes buyers actually pay for (uses quality.l30DaysUniquePayers), busiest first
+python3 x402check.py --discovery https://api.cdp.coinbase.com/platform/v2/x402/discovery/resources --min-payers 10 --workers 8
 ```
+
+`--min-payers N` filters while paging, so the roughly 60k-item CDP catalog never sits in memory whole. Each result line shows the route's 30-day unique payers. Catalogs without a `quality` object (PayAI, GoPlausible) have no payer data, so the filter drops everything there.
 
 Generic listing checks:
 - a missing description, or one over 500 characters;
