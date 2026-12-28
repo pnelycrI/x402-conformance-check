@@ -16,7 +16,7 @@ Usage:
 Exit code 0 = every resource passed; 1 = at least one failed; 2 = usage/manifest error.
 Standard library only.  v0.5.0
 """
-__version__ = "0.5.0"
+__version__ = "0.5.1"
 import argparse, base64, json, re, sys, time, urllib.parse, urllib.request, urllib.error
 from urllib.parse import urlparse
 
@@ -134,11 +134,39 @@ def _schema_issues(value, schema, path):
     return out
 
 
+_CAIP2 = re.compile(r"^[-a-z0-9]{3,8}:[-_a-zA-Z0-9]{1,32}$")
+
+
+def caip2_network(net):
+    """Canonical CAIP-2 spelling of a network id, or None if it can't be derived.
+    Algorand's namespace uses the first 32 chars of the URL-safe base64 genesis hash."""
+    net = net or ""
+    if net.startswith("algorand:"):
+        ref = net[9:].replace("+", "-").replace("/", "_").rstrip("=")
+        return "algorand:" + ref[:32]
+    return net if _CAIP2.match(net) else None
+
+
+def caip2_issue(net):
+    """Warning text if `net` is a namespaced id that isn't valid CAIP-2 (e.g. a full Algorand genesis hash)."""
+    if not net or ":" not in net or _CAIP2.match(net):
+        return None
+    canon = caip2_network(net)
+    if canon and canon != net:
+        return (f"network {net!r} is not valid CAIP-2 (reference must match [-_a-zA-Z0-9]{{1,32}}); "
+                f"the canonical id is {canon!r}: clients that compare networks as strings will not match it")
+    return f"network {net!r} is not valid CAIP-2 (reference must match [-_a-zA-Z0-9]{{1,32}})"
+
+
 def lint_bazaar(obj, method):
     """Offline checks for what Coinbase's validator reports as 'invalid discovery configuration'."""
     if not isinstance(obj, dict):
         return []
     w = []
+    for n in sorted({a.get("network") for a in (obj.get("accepts") or []) if isinstance(a, dict) and a.get("network")}):
+        issue = caip2_issue(n)
+        if issue:
+            w.append(issue)
     res = obj.get("resource") if isinstance(obj.get("resource"), dict) else {}
     if len(res.get("description") or "") > 500:
         w.append(f"resource.description is {len(res['description'])} chars (Coinbase validator max 500)")
@@ -562,7 +590,8 @@ def lint_b402_listing(it):
 
 TESTNETS = {"eip155:84532", "eip155:11155111", "eip155:97", "eip155:80002", "eip155:43113", "eip155:421614",
             "base-sepolia", "avalanche-fuji", "polygon-amoy", "solana-devnet",
-            "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1", "algorand:SGO1GKSzyE7IEPItTxCByw9x8FmnrCDexi9/cOUJOiI="}
+            "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1", "algorand:SGO1GKSzyE7IEPItTxCByw9x8FmnrCDexi9/cOUJOiI=",
+            "algorand:SGO1GKSzyE7IEPItTxCByw9x8FmnrCDe"}
 _UNSAFE_HOST = re.compile(r"(^|\.)(localhost|rbndr\.us|oast\.(fun|pro|live|site|online|me)|interact\.sh|burpcollaborator\.net|"
                           r"webhook\.site|pipedream\.net|tinyurl\.com|bit\.ly|t\.co|is\.gd|rb\.gy|invalid|test|example|local|internal)$")
 _PRIV_IP = re.compile(r"^(0\.|10\.|127\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)")
@@ -641,6 +670,10 @@ def lint_listing(it):
     legacy = sorted({n for n in nets if n and ":" not in n})
     if legacy:
         w.append(f"network name(s) {', '.join(legacy)} are v1 aliases, not CAIP-2 (e.g. base -> eip155:8453)")
+    for n in sorted(set(nets)):
+        issue = caip2_issue(n)
+        if issue:
+            w.append(issue)
     seen = set()
     for a in acc:
         pay = a.get("payTo") or ""
@@ -673,15 +706,20 @@ def check_listing(it, linter=None):
     if r.get("ok") and r.get("_accepts") is not None:
         live = {((a.get("scheme") or ""), (a.get("network") or ""), (a.get("asset") or "").lower(), (a.get("payTo") or "").lower())
                 for a in r["_accepts"]}
-        stale = []
+        live_canon = {(k[0], caip2_network(k[1]) or k[1], k[2], k[3]) for k in live}
+        stale, spelled = [], []
         for a in it.get("accepts") or []:
             # B402 records the transfer method (eip3009 / permit2-exact / permit2-upto) where the
             # live 402 carries the x402 scheme (exact / upto); compare on the scheme family.
             k = (B402_SCHEME_FAMILY.get(a.get("scheme") or "", a.get("scheme") or ""), (a.get("network") or ""), (a.get("asset") or "").lower(), (a.get("payTo") or "").lower())
-            if k not in live:
+            if k not in live and (k[0], caip2_network(k[1]) or k[1], k[2], k[3]) in live_canon:
+                spelled.append(f"catalog lists {k[1]!r}, the live 402 says {next(l[1] for l in live if (caip2_network(l[1]) or l[1]) == (caip2_network(k[1]) or k[1]))!r} (same chain, different spelling)")
+            elif k not in live:
                 stale.append(f"{k[0]} {k[1]} {BSC_ASSETS.get(k[2], k[2][:10])} -> {k[3][:10]}...")
         if stale:
             row["stale"] = stale
+        if spelled:
+            row["network_spelling"] = sorted(set(spelled))
     return row
 
 
