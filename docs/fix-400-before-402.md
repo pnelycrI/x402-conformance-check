@@ -1,5 +1,7 @@
 # Fix: your paywall works, but catalogs see a 400
 
+**English** · [简体中文](fix-400-before-402.zh-CN.md) · [日本語](fix-400-before-402.ja.md)
+
 **Symptom.** `x402check --openapi` prints `bare: 400, with example: 402`, or Coinbase's validator says `returns_402: Endpoint returned HTTP 400 instead of 402`.
 
 **Cause.** Your route validates input before the payment check. Catalog crawlers and validators (CDP Bazaar, PayAI, 402index, x402scan) send an unpaid request with no input. They get your 400, never see the price, and treat the route as not payable.
