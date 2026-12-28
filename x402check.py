@@ -16,7 +16,7 @@ Usage:
 Exit code 0 = every resource passed; 1 = at least one failed; 2 = usage/manifest error.
 Standard library only.  v0.5.0
 """
-__version__ = "0.5.2"
+__version__ = "0.5.3"
 import argparse, base64, json, re, sys, time, urllib.parse, urllib.request, urllib.error
 from urllib.parse import urlparse
 
@@ -618,17 +618,27 @@ def unsafe_host(url):
     return None
 
 
-def discovery_items(url, cap=50000, pause=0.15):
-    """Page through a facilitator's /discovery/resources ({items, pagination:{limit,offset,total}})."""
-    out, off = [], 0
+def payers(it):
+    """30-day unique payers from the catalog's `quality` object (Coinbase CDP discovery), else None."""
+    q = it.get("quality") or (it.get("metadata") or {}).get("quality") or {}
+    v = q.get("l30DaysUniquePayers") if isinstance(q, dict) else None
+    return v if isinstance(v, int) else None
+
+
+def discovery_items(url, cap=100000, pause=0.15, keep=None):
+    """Page through a facilitator's /discovery/resources ({items, pagination:{limit,offset,total}}).
+    `keep` filters while paging, so a large catalog (CDP: about 60k items, about 200 MB of JSON) never sits in memory whole."""
+    out, off, seen = [], 0, 0
     base = url + ("&" if "?" in url else "?")
-    while len(out) < cap:
-        d = _get_json(f"{base}limit=100&offset={off}")
+    page = 1000 if "api.cdp.coinbase.com" in url else 100
+    while seen < cap:
+        d = _get_json(f"{base}limit={page}&offset={off}")
         items = d.get("items") or d.get("resources") or (d.get("data") or {}).get("items") or []
-        out += items
+        seen += len(items)
+        out += [i for i in items if keep is None or keep(i)]
         total = (d.get("pagination") or {}).get("total") or 0
-        off += len(items) or 100
-        if not items or (total and off >= total) or (not total and len(items) < 100):
+        off += len(items) or page
+        if not items or (total and off >= total) or (not total and len(items) < page):
             break
         time.sleep(pause)
     return out
@@ -694,7 +704,7 @@ def check_listing(it, linter=None):
     """Live probe of one catalog listing: does the URL still answer with a 402 that offers what the catalog lists?"""
     url = it.get("resource") or ""
     row = {"url": url, "type": it.get("type"), "listing": (linter or lint_listing)(it),
-           "lastUpdated": it.get("lastUpdated")}
+           "lastUpdated": it.get("lastUpdated"), "payers": payers(it)}
     if it.get("type") == "mcp":
         row.update(ok=None, hint=["MCP listing: paid per tool call over JSON-RPC, not testable with a bare HTTP probe"])
         return row
@@ -744,7 +754,10 @@ def run_b402(a):
 
 def run_discovery(a):
     try:
-        items = discovery_items(a.discovery)
+        keep = (lambda i: (payers(i) or 0) >= a.min_payers) if a.min_payers else None
+        items = discovery_items(a.discovery, keep=keep)
+        if a.min_payers:
+            items.sort(key=lambda i: -(payers(i) or 0))
     except (urllib.error.URLError, ValueError) as e:
         print(f"discovery catalog unavailable: {e}", file=sys.stderr)
         return 2
@@ -777,7 +790,8 @@ def run_catalog(a, items, label, linter):
         tail = ""
         if not a.offline and r.get("ok") is False:
             tail = "  " + " / ".join(f"{t['method']} {t['status']}" for t in r.get("tries", [])) + (" -> " + "; ".join(r.get("hint") or []) if r.get("hint") else "")
-        print(f"{mark:4}  {r['url']}{tail}")
+        pc = f"  [{r['payers']} payers/30d]" if r.get("payers") is not None else ""
+        print(f"{mark:4}  {r['url']}{pc}{tail}")
         for m in r.get("listing") or []:
             print(f"      listing: {m}")
         for m in r.get("stale") or []:
@@ -814,6 +828,7 @@ def main():
     ap.add_argument("--discovery", metavar="URL", help="check a facilitator discovery catalog, e.g. https://facilitator.goplausible.xyz/discovery/resources")
     ap.add_argument("--b402-payto", "--payto", dest="b402_payto", metavar="ADDR", help="with --b402/--discovery: only one merchant's listings (payTo address)")
     ap.add_argument("--b402-host", "--host", dest="b402_host", metavar="HOST", help="with --b402/--discovery: only listings on this host")
+    ap.add_argument("--min-payers", type=int, default=0, metavar="N", help="with --discovery: only listings with at least N unique payers in 30 days (uses the catalog's quality.l30DaysUniquePayers, e.g. Coinbase CDP); sorted by payers")
     ap.add_argument("--offline", action="store_true", help="with --b402/--discovery: lint catalog entries only, no live probes")
     ap.add_argument("--limit", type=int, default=0, help="with --b402/--discovery: check at most N listings")
     ap.add_argument("--workers", type=int, default=1, help="with --b402/--discovery: parallel live probes (default 1)")
