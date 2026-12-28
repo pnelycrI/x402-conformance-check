@@ -124,7 +124,7 @@ Generic listing checks:
 - v1 network aliases (`base`) instead of CAIP-2 (`eip155:8453`);
 - network ids that aren't valid CAIP-2, e.g. a full Algorand genesis hash (`algorand:wGHE2…kit8=`) instead of the canonical 32-char id (`algorand:wGHE2Pwdvd7S12BL5FaOP20EGYesN73k`). Live mode reports a catalog/live difference in spelling separately from real payTo/network drift;
 - `x402Version: 1`;
-- route templates, plain `http://` URLs, and missing `payTo` or duplicate entries.
+- route templates, plain `http://` URLs, and missing `payTo` or byte-identical repeated entries (the same price over EIP-3009 and Permit2 is fine).
 
 **Unsafe catalog URLs are never fetched.** This covers loopback and private IPs, DNS-rebinding names (`*.rbndr.us`), out-of-band catchers (`*.oast.*`), URL shorteners, and wildcard DNS (`sslip.io`, `nip.io`) that points at a private address. Public catalogs are self-reported, and some contain SSRF bait aimed at whoever crawls them.
 
