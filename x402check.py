@@ -12,10 +12,11 @@ Usage:
   python3 x402check.py --manifest ... --json report.json
   python3 x402check.py --b402 --workers 8            # Binance B402 Bazaar (BNB Chain) catalog
   python3 x402check.py --b402-payto 0xYourPayTo      # just your B402 listings
+  python3 x402check.py --discovery https://facilitator.goplausible.xyz/discovery/resources --workers 8
 Exit code 0 = every resource passed; 1 = at least one failed; 2 = usage/manifest error.
-Standard library only.  v0.4.0
+Standard library only.  v0.5.0
 """
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 import argparse, base64, json, re, sys, time, urllib.parse, urllib.request, urllib.error
 from urllib.parse import urlparse
 
@@ -558,16 +559,113 @@ def lint_b402_listing(it):
     return w
 
 
+
+TESTNETS = {"eip155:84532", "eip155:11155111", "eip155:97", "eip155:80002", "eip155:43113", "eip155:421614",
+            "base-sepolia", "avalanche-fuji", "polygon-amoy", "solana-devnet",
+            "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1", "algorand:SGO1GKSzyE7IEPItTxCByw9x8FmnrCDexi9/cOUJOiI="}
+_UNSAFE_HOST = re.compile(r"(^|\.)(localhost|rbndr\.us|oast\.(fun|pro|live|site|online|me)|interact\.sh|burpcollaborator\.net|"
+                          r"webhook\.site|pipedream\.net|tinyurl\.com|bit\.ly|t\.co|is\.gd|rb\.gy|invalid|test|example|local|internal)$")
+_PRIV_IP = re.compile(r"^(0\.|10\.|127\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)")
+_WILD = re.compile(r"(^|\.)(sslip\.io|nip\.io|xip\.io|traefik\.me)$")
+_WILD_IP = re.compile(r"(\d{1,3})[.-](\d{1,3})[.-](\d{1,3})[.-](\d{1,3})\.[a-z.]+$")
+
+
+def unsafe_host(url):
+    """Why a catalog URL should not be fetched (private/loopback, DNS-rebinding, OOB catcher, shortener), or None.
+    Catalogs are self-reported; some entries are SSRF bait aimed at whoever crawls them."""
+    p = urlparse(url)
+    h = (p.hostname or "").lower()
+    if not h:
+        return "no host"
+    if h in ("0.0.0.0", "::1") or _PRIV_IP.match(h + ".") or h.startswith("[") or re.fullmatch(r"\d+", h):
+        return f"private/loopback address {h}"
+    if _WILD.search(h):
+        m = _WILD_IP.search(h)
+        if not m or _PRIV_IP.match(".".join(m.groups()) + "."):
+            return f"wildcard DNS name {h} resolves to a private address"
+        return None
+    if _UNSAFE_HOST.search(h):
+        return f"{h} is a loopback, rebinding, callback-catcher, shortener or reserved name"
+    return None
+
+
+def discovery_items(url, cap=50000, pause=0.15):
+    """Page through a facilitator's /discovery/resources ({items, pagination:{limit,offset,total}})."""
+    out, off = [], 0
+    base = url + ("&" if "?" in url else "?")
+    while len(out) < cap:
+        d = _get_json(f"{base}limit=100&offset={off}")
+        items = d.get("items") or d.get("resources") or (d.get("data") or {}).get("items") or []
+        out += items
+        total = (d.get("pagination") or {}).get("total") or 0
+        off += len(items) or 100
+        if not items or (total and off >= total) or (not total and len(items) < 100):
+            break
+        time.sleep(pause)
+    return out
+
+
+def _desc(it):
+    d = it.get("description") or ((it.get("metadata") or {}).get("description"))
+    if not d:
+        for a in it.get("accepts") or []:
+            if a.get("description"):
+                return a["description"].strip()
+    return (d or "").strip()
+
+
+def lint_listing(it):
+    """Offline checks on one generic discovery-catalog entry (CDP / PayAI / GoPlausible shape)."""
+    w = []
+    url = it.get("resource") or ""
+    desc = _desc(it)
+    if not desc or desc == url:
+        w.append("no description: catalog search has no text to match")
+    elif len(desc) > 500:
+        w.append(f"description is {len(desc)} chars (Coinbase's validator rejects over 500)")
+    why = unsafe_host(url)
+    if why:
+        w.append(f"listed URL is not publicly reachable: {why}")
+    elif url.startswith("http://"):
+        w.append("listed URL is plain http://: list the https URL")
+    if TEMPLATE.search(url):
+        w.append("listed URL is a route template; list a concrete URL and put the pattern in bazaar.routeTemplate")
+    if it.get("x402Version") == 1:
+        w.append("x402Version 1 listing: v2 clients and Coinbase's validator expect v2")
+    acc = it.get("accepts") or []
+    nets = [a.get("network") or "" for a in acc]
+    if not acc:
+        w.append("listing has no accepts[]")
+    if nets and all(n in TESTNETS for n in nets):
+        w.append(f"testnet-only listing ({', '.join(sorted(set(nets)))}): no production payment possible")
+    legacy = sorted({n for n in nets if n and ":" not in n})
+    if legacy:
+        w.append(f"network name(s) {', '.join(legacy)} are v1 aliases, not CAIP-2 (e.g. base -> eip155:8453)")
+    seen = set()
+    for a in acc:
+        pay = a.get("payTo") or ""
+        if not pay:
+            w.append(f"accepts entry on {a.get('network')} has no payTo")
+        key = (a.get("scheme"), a.get("network"), (a.get("asset") or "").lower(), pay.lower())
+        if key in seen:
+            w.append(f"duplicate accepts entry for {a.get('scheme')} on {a.get('network')}")
+        seen.add(key)
+    return w
+
 B402_SCHEME_FAMILY = {"eip3009": "exact", "permit2-exact": "exact", "permit2-upto": "upto"}
 
 
-def check_b402(it):
-    """Live probe of one listing: does the URL still answer with a 402 that offers what the catalog lists?"""
+def check_listing(it, linter=None):
+    """Live probe of one catalog listing: does the URL still answer with a 402 that offers what the catalog lists?"""
     url = it.get("resource") or ""
-    row = {"url": url, "type": it.get("type"), "listing": lint_b402_listing(it),
+    row = {"url": url, "type": it.get("type"), "listing": (linter or lint_listing)(it),
            "lastUpdated": it.get("lastUpdated")}
     if it.get("type") == "mcp":
         row.update(ok=None, hint=["MCP listing: paid per tool call over JSON-RPC, not testable with a bare HTTP probe"])
+        return row
+    why = unsafe_host(url)
+    if why:
+        row.update(ok=None, hint=[f"not probed: {why}"])
         return row
     r = check(url)
     row.update({k: r.get(k) for k in ("ok", "method", "x402Version", "networks", "hint", "lint", "free", "auth", "inconclusive")})
@@ -587,6 +685,10 @@ def check_b402(it):
     return row
 
 
+def check_b402(it):
+    return check_listing(it, lint_b402_listing)
+
+
 def run_b402(a):
     if a.b402_payto and not re.fullmatch(r"0x[0-9a-fA-F]{40}", a.b402_payto):
         print(f"--b402-payto {a.b402_payto!r} is not a 0x address (40 hex chars)", file=sys.stderr)
@@ -596,19 +698,35 @@ def run_b402(a):
     except (urllib.error.URLError, ValueError) as e:
         print(f"B402 Bazaar API unavailable: {e}", file=sys.stderr)
         return 2
+    label = "B402 Bazaar" + (f" (payTo {a.b402_payto})" if a.b402_payto else "")
+    return run_catalog(a, items, label, lint_b402_listing)
+
+
+def run_discovery(a):
+    try:
+        items = discovery_items(a.discovery)
+    except (urllib.error.URLError, ValueError) as e:
+        print(f"discovery catalog unavailable: {e}", file=sys.stderr)
+        return 2
+    if a.b402_payto:
+        items = [i for i in items if any((x.get("payTo") or "").lower() == a.b402_payto.lower() for x in i.get("accepts") or [])]
+    return run_catalog(a, items, urlparse(a.discovery).netloc, lint_listing)
+
+
+def run_catalog(a, items, label, linter):
     if a.b402_host:
         items = [i for i in items if re.sub(r"^https?://", "", i.get("resource", "")).split("/")[0] == a.b402_host]
     if a.limit:
         items = items[: a.limit]
-    print(f"B402 Bazaar: {len(items)} listing(s)" + (f" for payTo {a.b402_payto}" if a.b402_payto else "") + "\n")
+    print(f"{label}: {len(items)} listing(s)\n")
     if a.offline:
-        rows = [{"url": i.get("resource"), "type": i.get("type"), "listing": lint_b402_listing(i), "ok": None} for i in items]
+        rows = [{"url": i.get("resource"), "type": i.get("type"), "listing": linter(i), "ok": None} for i in items]
     elif a.workers > 1:
         import concurrent.futures as cf
         with cf.ThreadPoolExecutor(a.workers) as ex:
-            rows = list(ex.map(check_b402, items))
+            rows = list(ex.map(lambda i: check_listing(i, linter), items))
     else:
-        rows = [check_b402(i) for i in items]
+        rows = [check_listing(i, linter) for i in items]
     for r in rows:
         if a.offline:
             mark = "WARN" if r["listing"] else "OK"
@@ -635,7 +753,7 @@ def run_b402(a):
         stale = sum(1 for r in rows if r.get("stale"))
         skip = sum(1 for r in rows if r.get("ok") is None)
         print(f"\n{n - bad - skip}/{n} listings answer an unpaid request with a usable x402 challenge"
-              + (f", {bad} FAIL" if bad else "") + (f", {skip} skipped (MCP/unreachable)" if skip else "")
+              + (f", {bad} FAIL" if bad else "") + (f", {skip} skipped (MCP/unreachable/unsafe host)" if skip else "")
               + (f"; {stale} stale (live 402 no longer offers what the catalog lists)" if stale else "")
               + (f"; {lst} with listing findings" if lst else ""))
     if a.json:
@@ -653,14 +771,17 @@ def main():
     ap.add_argument("--openapi", help="OpenAPI URL: replay each paid operation with the seller's own documented example input, next to a bare probe")
     ap.add_argument("--emit-fix", metavar="DIR", help="with --openapi: write a corrected well-known-x402.json and per-route bazaar info.input blocks to DIR")
     ap.add_argument("--b402", action="store_true", help="check the Binance B402 Bazaar (BNB Chain) catalog instead of a manifest")
-    ap.add_argument("--b402-payto", metavar="ADDR", help="with --b402: only one merchant's listings (payTo address)")
-    ap.add_argument("--b402-host", metavar="HOST", help="with --b402: only listings on this host")
-    ap.add_argument("--offline", action="store_true", help="with --b402: lint catalog entries only, no live probes")
-    ap.add_argument("--limit", type=int, default=0, help="with --b402: check at most N listings")
-    ap.add_argument("--workers", type=int, default=1, help="with --b402: parallel live probes (default 1)")
+    ap.add_argument("--discovery", metavar="URL", help="check a facilitator discovery catalog, e.g. https://facilitator.goplausible.xyz/discovery/resources")
+    ap.add_argument("--b402-payto", "--payto", dest="b402_payto", metavar="ADDR", help="with --b402/--discovery: only one merchant's listings (payTo address)")
+    ap.add_argument("--b402-host", "--host", dest="b402_host", metavar="HOST", help="with --b402/--discovery: only listings on this host")
+    ap.add_argument("--offline", action="store_true", help="with --b402/--discovery: lint catalog entries only, no live probes")
+    ap.add_argument("--limit", type=int, default=0, help="with --b402/--discovery: check at most N listings")
+    ap.add_argument("--workers", type=int, default=1, help="with --b402/--discovery: parallel live probes (default 1)")
     a = ap.parse_args()
     global DELAY
     DELAY = a.delay
+    if a.discovery:
+        return run_discovery(a)
     if a.b402 or a.b402_payto or a.b402_host:
         return run_b402(a)
     if a.openapi:
