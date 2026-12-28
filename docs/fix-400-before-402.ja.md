@@ -72,4 +72,6 @@ python3 x402check.py --manifest https://api.example.com/.well-known/x402 --cdp a
 
 > **JPYC / Polygon をお使いの方へ：** バリデーターは主に USDC を前提にしています。JPYC だけの accepts エントリは CDP の Bazaar で拒否されることがあるため、USDC（Base など）のエントリを併記すると、カタログへの掲載とバリデーションの両方が通りやすくなります。
 
+公開前の確認項目（JPYC の decimals、`extra.name`/`version`、Bazaar 拡張など）は [x402 販売者向けチェックリスト](ja/x402-seller-checklist.md) にまとめています。
+
 このルールの仕様提案：[x402-foundation/x402#4940](https://github.com/x402-foundation/x402/pull/4940)。
