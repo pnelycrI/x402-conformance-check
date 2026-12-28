@@ -109,6 +109,24 @@ Catalog checks (`listing:`):
 
 The live probe (without `--offline`) also confirms that the URL still answers with a 402, runs the Bazaar discovery lint above on that 402, and reports `stale:` when the live accepts no longer offer the scheme/network/asset/payTo that the catalog lists. B402 records the transfer method (`eip3009`, `permit2-*`) where a 402 carries the x402 scheme, so the check compares `eip3009`/`permit2-exact` against `exact` and `permit2-upto` against `upto`.
 
+### Any facilitator discovery catalog (`--discovery`)
+
+The same catalog checks work on any facilitator that serves the standard `/discovery/resources` shape (`items` plus `pagination`), e.g. GoPlausible (Algorand + Base) or PayAI:
+
+```bash
+python3 x402check.py --discovery https://facilitator.goplausible.xyz/discovery/resources --offline
+python3 x402check.py --discovery https://facilitator.goplausible.xyz/discovery/resources --workers 8 --payto 0xYourPayTo
+```
+
+Generic listing checks:
+- a missing description, or one over 500 characters;
+- testnet-only accepts;
+- v1 network aliases (`base`) instead of CAIP-2 (`eip155:8453`);
+- `x402Version: 1`;
+- route templates, plain `http://` URLs, and missing `payTo` or duplicate entries.
+
+**Unsafe catalog URLs are never fetched.** This covers loopback and private IPs, DNS-rebinding names (`*.rbndr.us`), out-of-band catchers (`*.oast.*`), URL shorteners, and wildcard DNS (`sslip.io`, `nip.io`) that points at a private address. Public catalogs are self-reported, and some contain SSRF bait aimed at whoever crawls them.
+
 ## What "valid" means
 
 - The status is `402`.
@@ -117,6 +135,11 @@ The live probe (without `--offline`) also confirms that the URL still answers wi
 - Each entry has `scheme`, `network`, `payTo`, `asset` and an amount (`amount` or `maxAmountRequired`).
 
 GET is tried first, then POST with an empty body.
+
+## Guides
+
+- [Fix: your paywall works, but catalogs see a 400](docs/fix-400-before-402.md) · [简体中文](docs/fix-400-before-402.zh-CN.md) · [日本語](docs/fix-400-before-402.ja.md)
+- [x402 販売者向けチェックリスト（JPYC / USDC、日本語）](docs/ja/x402-seller-checklist.md)
 
 ## GitHub Action
 
