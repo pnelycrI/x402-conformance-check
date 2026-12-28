@@ -16,7 +16,7 @@ Usage:
 Exit code 0 = every resource passed; 1 = at least one failed; 2 = usage/manifest error.
 Standard library only.  v0.5.0
 """
-__version__ = "0.5.1"
+__version__ = "0.5.2"
 import argparse, base64, json, re, sys, time, urllib.parse, urllib.request, urllib.error
 from urllib.parse import urlparse
 
@@ -679,9 +679,11 @@ def lint_listing(it):
         pay = a.get("payTo") or ""
         if not pay:
             w.append(f"accepts entry on {a.get('network')} has no payTo")
-        key = (a.get("scheme"), a.get("network"), (a.get("asset") or "").lower(), pay.lower())
+        # Same scheme/network/asset/payTo twice is legitimate when the entries differ
+        # (e.g. EIP-3009 and Permit2 transfer methods, or two price tiers); flag only exact copies.
+        key = json.dumps(a, sort_keys=True, default=str)
         if key in seen:
-            w.append(f"duplicate accepts entry for {a.get('scheme')} on {a.get('network')}")
+            w.append(f"identical accepts entry repeated for {a.get('scheme')} on {a.get('network')}")
         seen.add(key)
     return w
 
