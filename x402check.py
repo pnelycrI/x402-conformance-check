@@ -10,10 +10,14 @@ Usage:
   python3 x402check.py --manifest https://api.example.com/.well-known/x402
   python3 x402check.py --url https://api.example.com/v1/thing --url https://api.example.com/v1/other
   python3 x402check.py --manifest ... --json report.json
+  python3 x402check.py --b402 --workers 8            # Binance B402 Bazaar (BNB Chain) catalog
+  python3 x402check.py --b402-payto 0xYourPayTo      # just your B402 listings
 Exit code 0 = every resource passed; 1 = at least one failed; 2 = usage/manifest error.
-Standard library only.
+Standard library only.  v0.4.0
 """
+__version__ = "0.4.0"
 import argparse, base64, json, re, sys, time, urllib.parse, urllib.request, urllib.error
+from urllib.parse import urlparse
 
 UA = "x402-conformance-check/0.1 (+https://github.com/pnelycrI/x402-conformance-check)"
 TEMPLATE = re.compile(r"/:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\}")
@@ -184,6 +188,7 @@ def check(url):
         if ok:
             res.update(ok=True, method=m, x402Version=ver,
                        networks=sorted({a.get("network") for a in acc}))
+            res["_accepts"] = [{k: a.get(k) for k in ("scheme", "network", "asset", "payTo")} for a in acc]
             lint = lint_bazaar(challenge_obj(hd, bd), m)
             if lint:
                 res["lint"] = lint
@@ -476,6 +481,168 @@ def emit_fix(rows, outdir):
           f"{outdir}/bazaar-info-input.json ({len(inputs)} info.input blocks)"
           + (f"; {post} body-taking routes also need the 402-first change (a manifest URL can't carry a body)" if post else ""))
 
+# ---------------------------------------------------------------------------------------------
+# Binance B402 Bazaar (BNB Chain). Public, keyless catalog of x402 v2 resources settled through
+# Binance's B402 facilitator. Coinbase's validator rejects these outright (eip155:56, schemes
+# eip3009 / permit2-*), so CDP-based tools cannot check them; this profile lints them against
+# Binance's own rules (developers.binance.com/docs/onchainpay-x402/b402-bazaar).
+B402_API = "https://www.binance.com/bapi/ramp/v1/public/ramp/b402"
+B402_SCHEMES = {"eip3009", "permit2-exact", "permit2-upto"}
+BSC_ASSETS = {  # lower-case address -> symbol (B402 supported stablecoins seen on BNB Chain)
+    "0x8d0d000ee44948fc98c9b98a4fa4921476f08b0d": "USD1",
+    "0x55d398326f99059ff775485246999027b3197955": "USDT",
+    "0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d": "USDC",
+    "0xce24439f2d9c6a2289f741120fe202248b666666": "U",
+}
+_ADDR = re.compile(r"^0x[0-9a-fA-F]{40}$")
+
+
+def _get_json(url, timeout=20):
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.load(r)
+
+
+def b402_items(payto=None, cap=10000):
+    """All B402 Bazaar listings (or one merchant's, by payTo). Pages of 100."""
+    out, off = [], 0
+    while off < cap:
+        if payto:
+            d = _get_json(f"{B402_API}/bazaar/merchant?payTo={urllib.parse.quote(payto)}&limit=100&offset={off}")
+            page = (d.get("data") or {}).get("resources") or []
+        else:
+            d = _get_json(f"{B402_API}/bazaar/resources?limit=100&offset={off}")
+            page = (d.get("data") or {}).get("items") or []
+        if not page:
+            break
+        out += page
+        off += 100
+        if DELAY:
+            time.sleep(DELAY)
+    return out
+
+
+def lint_b402_listing(it):
+    """Offline checks on one B402 catalog entry. Returns a list of findings (empty = clean)."""
+    w = []
+    url = it.get("resource") or ""
+    desc = (it.get("description") or "").strip()
+    if not desc or desc == url:
+        w.append("no description in the settled bazaar blob: B402 fell back to the URL, so agents searching the catalog get no text to match")
+    elif len(desc) > 500:
+        w.append(f"description is {len(desc)} chars (keep it under 500; CDP rejects longer ones if you also list there)")
+    host = (urlparse(url).hostname or "").lower()
+    if host in ("localhost", "0.0.0.0", "::1") or host.startswith(("127.", "10.", "192.168.")) or host.endswith(".local"):
+        w.append(f"listed URL points at {host}: a dev/loopback address got indexed (settle from production, or set resource to the public URL)")
+    elif url.startswith("http://"):
+        w.append("listed URL is plain http://: agents will send signed payment headers in clear text; list the https URL")
+    if TEMPLATE.search(url):
+        w.append("listed URL is a route template; list a concrete URL and put the pattern in bazaar.routeTemplate")
+    seen = set()
+    for a in it.get("accepts") or []:
+        sch, net, asset, pay = a.get("scheme"), a.get("network") or "", a.get("asset") or "", a.get("payTo") or ""
+        if sch not in B402_SCHEMES:
+            w.append(f"scheme {sch!r} is not one B402 settles ({', '.join(sorted(B402_SCHEMES))})")
+        if not net.startswith("eip155:"):
+            w.append(f"network {net!r} is not CAIP-2 eip155:<chainId>")
+        if net == "eip155:56" and asset and asset.lower() not in BSC_ASSETS:
+            w.append(f"asset {asset} is not a known B402 stablecoin on BNB Chain (USD1, USDT, USDC, U)")
+        if asset and asset == asset.lower() and any(c in asset for c in "abcdef"):
+            w.append(f"asset address {asset[:10]}... is all lower-case (not EIP-55 checksummed): clients that compare addresses as strings see a different token than your other listings")
+        if pay and not _ADDR.match(pay):
+            w.append(f"payTo {pay!r} is not a 0x address")
+        key = (sch, net, asset.lower())
+        if key in seen:
+            w.append(f"duplicate accepts entry for {sch} on {net}")
+        seen.add(key)
+    return w
+
+
+B402_SCHEME_FAMILY = {"eip3009": "exact", "permit2-exact": "exact", "permit2-upto": "upto"}
+
+
+def check_b402(it):
+    """Live probe of one listing: does the URL still answer with a 402 that offers what the catalog lists?"""
+    url = it.get("resource") or ""
+    row = {"url": url, "type": it.get("type"), "listing": lint_b402_listing(it),
+           "lastUpdated": it.get("lastUpdated")}
+    if it.get("type") == "mcp":
+        row.update(ok=None, hint=["MCP listing: paid per tool call over JSON-RPC, not testable with a bare HTTP probe"])
+        return row
+    r = check(url)
+    row.update({k: r.get(k) for k in ("ok", "method", "x402Version", "networks", "hint", "lint", "free", "auth", "inconclusive")})
+    row["tries"] = [{"method": t["method"], "status": t["status"]} for t in r.get("tries", [])]
+    if r.get("ok") and r.get("_accepts") is not None:
+        live = {((a.get("scheme") or ""), (a.get("network") or ""), (a.get("asset") or "").lower(), (a.get("payTo") or "").lower())
+                for a in r["_accepts"]}
+        stale = []
+        for a in it.get("accepts") or []:
+            # B402 records the transfer method (eip3009 / permit2-exact / permit2-upto) where the
+            # live 402 carries the x402 scheme (exact / upto); compare on the scheme family.
+            k = (B402_SCHEME_FAMILY.get(a.get("scheme") or "", a.get("scheme") or ""), (a.get("network") or ""), (a.get("asset") or "").lower(), (a.get("payTo") or "").lower())
+            if k not in live:
+                stale.append(f"{k[0]} {k[1]} {BSC_ASSETS.get(k[2], k[2][:10])} -> {k[3][:10]}...")
+        if stale:
+            row["stale"] = stale
+    return row
+
+
+def run_b402(a):
+    if a.b402_payto and not re.fullmatch(r"0x[0-9a-fA-F]{40}", a.b402_payto):
+        print(f"--b402-payto {a.b402_payto!r} is not a 0x address (40 hex chars)", file=sys.stderr)
+        return 2
+    try:
+        items = b402_items(payto=a.b402_payto)
+    except (urllib.error.URLError, ValueError) as e:
+        print(f"B402 Bazaar API unavailable: {e}", file=sys.stderr)
+        return 2
+    if a.b402_host:
+        items = [i for i in items if re.sub(r"^https?://", "", i.get("resource", "")).split("/")[0] == a.b402_host]
+    if a.limit:
+        items = items[: a.limit]
+    print(f"B402 Bazaar: {len(items)} listing(s)" + (f" for payTo {a.b402_payto}" if a.b402_payto else "") + "\n")
+    if a.offline:
+        rows = [{"url": i.get("resource"), "type": i.get("type"), "listing": lint_b402_listing(i), "ok": None} for i in items]
+    elif a.workers > 1:
+        import concurrent.futures as cf
+        with cf.ThreadPoolExecutor(a.workers) as ex:
+            rows = list(ex.map(check_b402, items))
+    else:
+        rows = [check_b402(i) for i in items]
+    for r in rows:
+        if a.offline:
+            mark = "WARN" if r["listing"] else "OK"
+        else:
+            mark = "SKIP" if r.get("ok") is None else ("FREE" if r.get("free") else "PASS") if r.get("ok") else "FAIL"
+            if mark == "PASS" and (r.get("stale") or r.get("listing") or r.get("lint")):
+                mark = "WARN"
+        tail = ""
+        if not a.offline and r.get("ok") is False:
+            tail = "  " + " / ".join(f"{t['method']} {t['status']}" for t in r.get("tries", [])) + (" -> " + "; ".join(r.get("hint") or []) if r.get("hint") else "")
+        print(f"{mark:4}  {r['url']}{tail}")
+        for m in r.get("listing") or []:
+            print(f"      listing: {m}")
+        for m in r.get("stale") or []:
+            print(f"      stale:   catalog lists {m}, but the live 402 no longer offers it")
+        for m in (r.get("lint") or [])[:3]:
+            print(f"      bazaar:  {m}")
+    n = len(rows)
+    lst = sum(1 for r in rows if r.get("listing"))
+    if a.offline:
+        print(f"\n{n - lst}/{n} listings clean; {lst} with listing findings")
+    else:
+        bad = sum(1 for r in rows if r.get("ok") is False)
+        stale = sum(1 for r in rows if r.get("stale"))
+        skip = sum(1 for r in rows if r.get("ok") is None)
+        print(f"\n{n - bad - skip}/{n} listings answer an unpaid request with a usable x402 challenge"
+              + (f", {bad} FAIL" if bad else "") + (f", {skip} skipped (MCP/unreachable)" if skip else "")
+              + (f"; {stale} stale (live 402 no longer offers what the catalog lists)" if stale else "")
+              + (f"; {lst} with listing findings" if lst else ""))
+    if a.json:
+        json.dump(rows, open(a.json, "w"), indent=1)
+    return 1 if any(r.get("ok") is False for r in rows) else 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--manifest", action="append", default=[], help="manifest URL, or a local JSON file to test a draft before deploying")
@@ -485,9 +652,17 @@ def main():
     ap.add_argument("--cdp", choices=["fail", "all"], help="also ask Coinbase's public x402 validator (Bazaar preflight) about failing (or all) resources")
     ap.add_argument("--openapi", help="OpenAPI URL: replay each paid operation with the seller's own documented example input, next to a bare probe")
     ap.add_argument("--emit-fix", metavar="DIR", help="with --openapi: write a corrected well-known-x402.json and per-route bazaar info.input blocks to DIR")
+    ap.add_argument("--b402", action="store_true", help="check the Binance B402 Bazaar (BNB Chain) catalog instead of a manifest")
+    ap.add_argument("--b402-payto", metavar="ADDR", help="with --b402: only one merchant's listings (payTo address)")
+    ap.add_argument("--b402-host", metavar="HOST", help="with --b402: only listings on this host")
+    ap.add_argument("--offline", action="store_true", help="with --b402: lint catalog entries only, no live probes")
+    ap.add_argument("--limit", type=int, default=0, help="with --b402: check at most N listings")
+    ap.add_argument("--workers", type=int, default=1, help="with --b402: parallel live probes (default 1)")
     a = ap.parse_args()
     global DELAY
     DELAY = a.delay
+    if a.b402 or a.b402_payto or a.b402_host:
+        return run_b402(a)
     if a.openapi:
         rows = check_openapi(a.openapi)
         for r in rows:
@@ -548,7 +723,7 @@ def main():
           + (f", {free} free/auth-only" if free else "") + (f", {len(bad)} FAIL" if bad else "") + (f", {len(unk)} inconclusive (rate-limited, unreachable or MCP)" if unk else "")
           + (f"; {linted} with bazaar discovery warnings (Coinbase's validator may reject them as 'invalid discovery configuration')" if linted else ""))
     if a.json:
-        json.dump(results, open(a.json, "w"), indent=1)
+        json.dump([{k: v for k, v in r.items() if not k.startswith("_")} for r in results], open(a.json, "w"), indent=1)
     return 1 if bad else 0
 
 
