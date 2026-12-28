@@ -87,6 +87,28 @@ PASS  https://api.example.com/v2/snapshot/:direction  GET v2 eip155:8453
 
 The route still takes payments, but the Bazaar can refuse to index or re-crawl it. This runs without a network call to Coinbase, so it scales to whole catalogs. Use `--cdp all` to confirm against the live validator.
 
+### Binance B402 Bazaar (BNB Chain)
+
+[B402](https://developers.binance.com/docs/onchainpay-x402/b402-bazaar) is Binance's x402 facilitator and catalog for BNB Chain (eip155:56). It accepts USD1, USDT, USDC and U through `eip3009`, `permit2-exact` and `permit2-upto`. A listing is created when a settle carries `extensions.bazaar`. Coinbase's validator does not cover eip155:56, so `--b402` checks these listings itself.
+
+```bash
+python3 x402check.py --b402 --offline                 # catalog-only lint, ~10 s for the whole catalog
+python3 x402check.py --b402 --workers 8               # + probe every listed URL unpaid
+python3 x402check.py --b402-payto 0xYourPayTo         # only your listings
+python3 x402check.py --b402-host api.example.com      # only one host
+```
+
+Catalog checks (`listing:`):
+
+- no `description` in the settled blob, so B402 falls back to the URL and catalog search gets no text to match;
+- a description over 500 characters;
+- a `localhost`/`127.0.0.1` URL (a dev settle got indexed) or a plain `http://` URL;
+- a route template (`/:id`, `{id}`) listed as the resource;
+- an unknown scheme, a non-`eip155` network, an asset outside the four B402 tokens, or an all-lower-case asset address;
+- a malformed `payTo`, or duplicate accepts entries.
+
+The live probe (without `--offline`) also confirms that the URL still answers with a 402, runs the Bazaar discovery lint above on that 402, and reports `stale:` when the live accepts no longer offer the scheme/network/asset/payTo that the catalog lists. B402 records the transfer method (`eip3009`, `permit2-*`) where a 402 carries the x402 scheme, so the check compares `eip3009`/`permit2-exact` against `exact` and `permit2-upto` against `upto`.
+
 ## What "valid" means
 
 - The status is `402`.
